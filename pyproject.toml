@@ -8,8 +8,8 @@ authors = [{ name = "Alberto" }]
 
 dependencies = [
     # Voz end-to-end: un solo paquete con extras (NO plugins sueltos).
-    # STT Deepgram · LLM Anthropic · TTS ElevenLabs · VAD Silero · turn detector local.
-    "livekit-agents[deepgram,anthropic,elevenlabs,silero,turn-detector]>=1.0,<2",
+    # STT Deepgram · LLM Anthropic · TTS ElevenLabs · VAD local nativo de LiveKit.
+    "livekit-agents[deepgram,anthropic,elevenlabs]>=1.0,<2",
     # Config y validación en las fronteras. BaseSettings vive en pydantic-settings.
     "pydantic~=2.0",
     "pydantic-settings~=2.0",
@@ -20,6 +20,12 @@ dependencies = [
     "numpy>=1.26",
     # RAG determinista / offline (CI y fallback) tras el mismo Protocol.
     "rank-bm25~=0.2",
+    # Web: landing + endpoint de token para la llamada por navegador (servicio aparte).
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.28",
+    # Volcar el .env a os.environ en local: el worker de LiveKit lee LIVEKIT_* del entorno.
+    "python-dotenv>=1.0",
 ]
 
 [project.scripts]
@@ -75,3 +81,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+# Vercel sirve la web como FastAPI Function; el worker corre en LiveKit Cloud.
+[tool.vercel]
+entrypoint = "src.ops_agent.web.server:app"

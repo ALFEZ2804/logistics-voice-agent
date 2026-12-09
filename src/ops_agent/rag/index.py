@@ -38,6 +38,7 @@ class Chunk:
     doc_id: str
     heading: str
     text: str
+    page: int | None = None
 
 
 def _humanize(doc_id: str) -> str:

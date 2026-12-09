@@ -2,11 +2,10 @@
 
 El mismo `agent.py` corre en `console` (fase 1, sin credenciales de LiveKit Cloud) y en
 `dev` / `start` (fase 2, con credenciales) sin cambios de código: solo cambia el subcomando
-y la presencia de las variables `LIVEKIT_*`. La CLI de LiveKit expone además
-`download-files`, que descarga los modelos locales (turn detector + Silero VAD) la primera
-vez; ver README.
+y la presencia de las variables `LIVEKIT_*`. El SDK carga su VAD local nativo por defecto;
+no requiere descarga ni prewarm manual.
 
-Este fichero arranca el pipeline de voz completo (STT -> LLM -> TTS + VAD + turn detector),
+Este fichero arranca el pipeline de voz completo (STT -> LLM -> TTS + VAD),
 saluda al iniciar y registra métricas por turno. Aquí se engancha además el cableado de las
 function tools (lookup_shipment / search_docs / end_call): se registran en `OpsAgent` y sus
 dependencias (`AgentDeps`) se inyectan como `userdata` de la sesión, que es de donde las
@@ -15,27 +14,32 @@ tools las leen vía `RunContext[AgentDeps]`.
 
 from __future__ import annotations
 
+import asyncio
+import json
+
 import httpx
+from dotenv import load_dotenv
 from livekit.agents import (
     Agent,
     AgentSession,
     JobContext,
-    JobProcess,
+    RoomOutputOptions,
+    TurnHandlingOptions,
     WorkerOptions,
     cli,
+    room_io,
 )
-from livekit.agents.vad import VAD
-from livekit.plugins import anthropic, deepgram, elevenlabs, silero
-from livekit.plugins.turn_detector.multilingual import MultilingualModel
+from livekit.plugins import anthropic, deepgram, elevenlabs
 
-from .config import Settings
+from .config import DemoSettings, LiveKitSettings, Settings
 from .deps import AgentDeps
+from .document_store import DocumentStoreError, RedisDocumentStore
 from .logging import configure_logging, get_logger
 from .observability import MetricsReporter
-from .prompts import GREETING_INSTRUCTIONS, SYSTEM_PROMPT
-from .rag.index import load_corpus
-from .rag.retriever import Bm25Retriever, EmbeddingRetriever, Retriever
-from .tools.agent_tools import end_call, lookup_shipment, search_docs
+from .prompts import DOCUMENT_GREETING_TEXT, DOCUMENT_SYSTEM_PROMPT, GREETING_TEXT, SYSTEM_PROMPT
+from .rag.index import Chunk, load_corpus
+from .rag.retriever import Bm25Retriever
+from .tools.agent_tools import end_call, lookup_shipment, search_docs, search_document
 from .tools.shipments import JsonShipmentRepository
 
 # Timeout explícito de la llamada de generación al LLM (streaming): 10 s para conectar,
@@ -61,9 +65,11 @@ class OpsAgent(Agent):
         )
 
 
-def prewarm(proc: JobProcess) -> None:
-    """Carga el modelo de VAD una sola vez por proceso, fuera del turno del usuario."""
-    proc.userdata["vad"] = silero.VAD.load()
+class DocumentAgent(Agent):
+    """Agente aislado para un único índice documental efímero."""
+
+    def __init__(self) -> None:
+        super().__init__(instructions=DOCUMENT_SYSTEM_PROMPT, tools=[search_document])
 
 
 def _check_phase1_credentials(settings: Settings) -> None:
@@ -91,20 +97,9 @@ def _check_phase1_credentials(settings: Settings) -> None:
         )
 
 
-def _build_deps(settings: Settings) -> AgentDeps:
-    """Compone las dependencias de sesión (repo de envíos + retriever + settings).
-
-    El retriever por defecto en runtime es el de embeddings (fastembed, ONNX CPU). Si el
-    modelo no está disponible (p. ej. primer arranque sin `download-files` y sin red), se
-    degrada al retriever léxico BM25, que es determinista y no necesita red. La degradación
-    se registra en log con el error para no perder el porqué; no se traga en silencio.
-    """
-    chunks = load_corpus()
-    try:
-        retriever: Retriever = EmbeddingRetriever(chunks)
-    except Exception as exc:
-        get_logger("ops_agent").warning("rag_embedding_fallback_bm25", error=str(exc))
-        retriever = Bm25Retriever(chunks)
+def _build_deps(settings: Settings, chunks: list[Chunk]) -> AgentDeps:
+    """Compone dependencias con BM25, sin cargar inferencia adicional durante la llamada."""
+    retriever = Bm25Retriever(chunks)
     return AgentDeps(
         shipments=JsonShipmentRepository(),
         retriever=retriever,
@@ -112,65 +107,166 @@ def _build_deps(settings: Settings) -> AgentDeps:
     )
 
 
-def _build_session(settings: Settings, vad: VAD, deps: AgentDeps) -> AgentSession[AgentDeps]:
+def _build_session[TUserdata](
+    settings: Settings, userdata: TUserdata, *, document: bool = False
+) -> AgentSession[TUserdata]:
     """Construye el AgentSession con los plugins directos y las claves explícitas.
 
     Claves pasadas explícitas a cada plugin (no por env implícito): la única frontera con
     el entorno es `config.Settings`. Las dependencias de las tools viajan en ``userdata``.
-    Barge-in queda activo por defecto (VAD + turn detector + interrupciones habilitadas),
-    sin configuración extra.
+    El VAD nativo incluido por LiveKit controla turnos e interrupciones. Evita el plugin
+    Silero basado en ONNX, cuya inferencia en CPU se retrasó varios segundos en Windows.
+    Se mantiene la detección VAD-only para no añadir un turn detector semántico.
     """
     return AgentSession(
-        userdata=deps,
+        userdata=userdata,
         stt=deepgram.STT(
             model="nova-3",
-            language="en",  # English speech recognition
+            language="multi" if document else "en",
             api_key=settings.deepgram_api_key.get_secret_value(),
         ),
         llm=anthropic.LLM(
             model=settings.claude_model,
             api_key=settings.anthropic_api_key.get_secret_value(),
+            caching="ephemeral",
+            max_tokens=256,
             timeout=_LLM_TIMEOUT,
         ),
         tts=elevenlabs.TTS(
             voice_id=settings.elevenlabs_voice_id,
             model=settings.elevenlabs_model,
             api_key=settings.elevenlabs_api_key.get_secret_value(),
+            apply_text_normalization="off",
         ),
-        vad=vad,
-        turn_detection=MultilingualModel(),  # modelo ONNX local (fase 1, sin gateway cloud)
+        turn_handling=TurnHandlingOptions(
+            turn_detection="vad",
+            endpointing={"min_delay": 0.3},
+            interruption={"mode": "vad"},
+        ),
     )
+
+
+async def _run_document_job(
+    ctx: JobContext, settings: Settings, demo_settings: DemoSettings
+) -> None:
+    """Consume el corpus de la sala y lo mantiene solo en la memoria del job."""
+    try:
+        metadata = json.loads(ctx.job.metadata or "{}")
+        if (
+            metadata.get("v") != 1
+            or metadata.get("mode") != "document"
+            or not ctx.room.name.startswith("web-doc-")
+        ):
+            ctx.shutdown(reason="invalid document job")
+            return
+        stored = await RedisDocumentStore(demo_settings).consume(ctx.room.name)
+    except (ValueError, TypeError, json.JSONDecodeError, DocumentStoreError):
+        ctx.shutdown(reason="document claim failed")
+        return
+    if stored is None:
+        ctx.shutdown(reason="document unavailable")
+        return
+    try:
+        retriever = Bm25Retriever(stored.chunks)
+    except RuntimeError:
+        ctx.shutdown(reason="document has no indexable terms")
+        return
+    session = _build_session(settings, retriever, document=True)
+    await ctx.connect()
+    await session.start(
+        DocumentAgent(),
+        room=ctx.room,
+        record=False,
+        room_options=room_io.RoomOptions(
+            text_input=False,
+            text_output=True,
+            close_on_disconnect=True,
+            delete_room_on_close=True,
+        ),
+    )
+    timeout_task = asyncio.create_task(_document_timeout(ctx, session))
+
+    async def cancel_timeout(_reason: str = "") -> None:
+        timeout_task.cancel()
+
+    ctx.add_shutdown_callback(cancel_timeout)
+    await session.say(DOCUMENT_GREETING_TEXT)
+
+
+async def _document_timeout[TUserdata](ctx: JobContext, session: AgentSession[TUserdata]) -> None:
+    await asyncio.sleep(240)
+    session.shutdown(drain=False)
+    try:
+        await asyncio.wait_for(ctx.delete_room(room_name=ctx.room.name), timeout=3.0)
+    except TimeoutError:
+        get_logger("ops_agent").warning("document_room_delete_timeout")
+    except Exception as exc:
+        get_logger("ops_agent").warning(
+            "document_room_delete_failed", error_type=type(exc).__name__
+        )
+    ctx.shutdown(reason="document call timeout")
 
 
 async def entrypoint(ctx: JobContext) -> None:
     """Job entrypoint: arranca la sesión de voz, saluda y engancha las métricas por turno."""
     configure_logging()
     log = get_logger("ops_agent")
+    job_metadata = getattr(getattr(ctx, "job", None), "metadata", "")
+    if job_metadata:
+        await _run_document_job(ctx, Settings(), DemoSettings())  # type: ignore[call-arg]
+        return
     settings = Settings()  # type: ignore[call-arg]  # BaseSettings carga los campos del entorno
     _check_phase1_credentials(settings)
 
-    vad = ctx.proc.userdata.get("vad") or silero.VAD.load()
-    deps = _build_deps(settings)
-    session = _build_session(settings, vad, deps)
+    chunks = load_corpus()
+    deps = _build_deps(settings, chunks)
+    session = _build_session(settings, deps)
 
     reporter = MetricsReporter()
     reporter.attach(session)
     ctx.add_shutdown_callback(reporter.log_summary)
 
     await ctx.connect()
-    await session.start(OpsAgent(), room=ctx.room)
+    await session.start(
+        OpsAgent(),
+        room=ctx.room,
+        room_output_options=RoomOutputOptions(transcription_enabled=True),
+    )
     log.info(
         "ops_agent_started",
         model=settings.claude_model,
         livekit_ready=settings.livekit_ready,
     )
-    # Saludo inicial hablado (LLM -> TTS): ejercita el pipeline ya al arrancar.
-    await session.generate_reply(instructions=GREETING_INSTRUCTIONS)
+    # En salas web, espera a que el navegador se una antes de publicar el saludo:
+    # así evitamos que el primer audio salga mientras el cliente todavía se conecta.
+    if ctx.room.name.startswith("web-"):
+        participant_joined = asyncio.Event()
+        ctx.room.on("participant_connected", lambda _: participant_joined.set())
+        if not ctx.room.remote_participants:
+            try:
+                await asyncio.wait_for(participant_joined.wait(), timeout=30.0)
+            except TimeoutError:
+                log.warning("web_participant_wait_timeout", room=ctx.room.name)
+                await session.aclose()
+                return
+
+    # El saludo fijo evita una ida y vuelta al LLM; al ser breve reduce el riesgo de corte.
+    await session.say(GREETING_TEXT)
 
 
 def main() -> None:
     """CLI de LiveKit Agents: subcomandos `console` / `dev` / `start` / `download-files`."""
-    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, prewarm_fnc=prewarm))
+    # El worker lee LIVEKIT_URL/API_KEY/API_SECRET de os.environ (dev/start), no del Settings.
+    # En local hay que volcar el .env al entorno; en producción las variables se configuran
+    # en el entorno del proceso, así que load_dotenv() no necesita encontrar un fichero.
+    load_dotenv()
+    agent_name = LiveKitSettings().livekit_agent_name
+    cli.run_app(
+        WorkerOptions(
+            entrypoint_fnc=entrypoint,
+            agent_name=agent_name,
+        )
+    )
 
 
 if __name__ == "__main__":

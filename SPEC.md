@@ -1,4 +1,8 @@
-# SPEC — Agente de voz de operaciones (LiveKit Agents)
+# SPEC — Agente de voz de operaciones (histórico)
+
+> La entrega actual añade la demo documental de llamadas sobre PDFs. Este documento conserva
+> el alcance histórico del agente de logística en consola; el flujo activo está descrito en
+> `README.md`, `DEPLOY.md` y `HANDOFF.md`.
 
 ## 0. Metadatos
 

@@ -22,13 +22,14 @@ adecuado a su métrica y el llamador solo pregunta "¿supera tu umbral?".
 from __future__ import annotations
 
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
-from rank_bm25 import BM25Okapi
+from rank_bm25 import BM25L
 
 from .index import Chunk
 
@@ -56,6 +57,7 @@ class RetrievedChunk:
     doc_id: str
     text: str
     score: float
+    page: int | None = None
 
 
 class Retriever(Protocol):
@@ -72,6 +74,36 @@ class Retriever(Protocol):
         ...
 
 
+class SwitchableRetriever:
+    """Retriever que empieza con BM25 y cambia a embeddings cuando terminan de cargar.
+
+    El swap se protege con un lock: `select_relevant` debe calcular los scores y aplicar el
+    umbral de la misma implementación, incluso si el modelo termina de calentar durante una
+    consulta.
+    """
+
+    def __init__(self, fallback: Retriever) -> None:
+        self._active = fallback
+        self.min_score = fallback.min_score
+        self._lock = threading.Lock()
+
+    def search(self, query: str, k: int = 3) -> list[RetrievedChunk]:
+        with self._lock:
+            return self._active.search(query, k)
+
+    def search_relevant(self, query: str, k: int = 3) -> list[RetrievedChunk]:
+        """Busca y filtra usando la misma implementación bajo el lock."""
+        with self._lock:
+            active = self._active
+            return [chunk for chunk in active.search(query, k) if chunk.score >= active.min_score]
+
+    def replace(self, retriever: Retriever) -> None:
+        """Activa el retriever nuevo de forma atómica."""
+        with self._lock:
+            self._active = retriever
+            self.min_score = retriever.min_score
+
+
 def select_relevant(retriever: Retriever, query: str, k: int = 3) -> list[RetrievedChunk]:
     """Aplica el umbral del retriever: descarta lo que cae por debajo de ``min_score``.
 
@@ -79,6 +111,8 @@ def select_relevant(retriever: Retriever, query: str, k: int = 3) -> list[Retrie
     La usan tanto la tool ``search_docs`` como los tests, para que umbral y comportamiento no
     se dupliquen.
     """
+    if isinstance(retriever, SwitchableRetriever):
+        return retriever.search_relevant(query, k)
     return [chunk for chunk in retriever.search(query, k) if chunk.score >= retriever.min_score]
 
 
@@ -95,7 +129,12 @@ def _top_k(chunks: list[Chunk], scores: NDArray[np.float64], k: int) -> list[Ret
         return []
     order = np.argsort(-scores, kind="stable")[:k]
     return [
-        RetrievedChunk(doc_id=chunks[i].doc_id, text=chunks[i].text, score=float(scores[i]))
+        RetrievedChunk(
+            doc_id=chunks[i].doc_id,
+            text=chunks[i].text,
+            score=float(scores[i]),
+            page=chunks[i].page,
+        )
         for i in (int(j) for j in order)
     ]
 
@@ -150,7 +189,13 @@ _STOPWORDS_TEXT = (
     "through to too under until up very was we were what when where which while who whom "
     "why will with would you your yours yourself yourselves"
 )
-_STOPWORDS = frozenset(_STOPWORDS_TEXT.split())
+_SPANISH_STOPWORDS = (
+    "a al algo algunas algunos ante antes como con contra cual cuando de del desde donde dos "
+    "el ella ellas ellos en entre era eran es esa esas ese eso esos esta estas este esto estos "
+    "fue fuera ha han hasta hay la las le les lo los más me mi mis no nos o para pero por que "
+    "se sin sobre son su sus te tiene tienen un una unas uno unos y ya yo"
+)
+_STOPWORDS = frozenset((*_STOPWORDS_TEXT.split(), *_SPANISH_STOPWORDS.split()))
 
 _TOKEN = re.compile(r"[a-z0-9]+")
 
@@ -179,12 +224,15 @@ class Bm25Retriever:
             raise RuntimeError("Bm25Retriever necesita un corpus no vacío.")
         self._chunks = chunks
         self.min_score = min_score
-        self._bm25 = BM25Okapi([_tokenize(c.text) for c in chunks])
+        tokenized = [_tokenize(c.text) for c in chunks]
+        if not any(tokenized):
+            raise RuntimeError("Bm25Retriever no puede indexar un corpus sin términos.")
+        self._bm25 = BM25L(tokenized)
 
     def search(self, query: str, k: int = 3) -> list[RetrievedChunk]:
         tokens = _tokenize(query)
-        # get_scores([]) devuelve todo ceros: una consulta sin palabras de contenido no casa
-        # con nada y el llamador abstiene.
+        if not tokens:
+            return []
         scores = np.asarray(self._bm25.get_scores(tokens), dtype=np.float64)
         return _top_k(self._chunks, scores, k)
 
@@ -197,5 +245,6 @@ __all__ = [
     "EmbeddingRetriever",
     "RetrievedChunk",
     "Retriever",
+    "SwitchableRetriever",
     "select_relevant",
 ]

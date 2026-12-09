@@ -20,7 +20,7 @@ from livekit.agents import RunContext, function_tool
 
 from ..deps import AgentDeps
 from ..logging import get_logger
-from ..rag.retriever import select_relevant
+from ..rag.retriever import Retriever, select_relevant
 
 _log = get_logger("ops_agent.tools")
 
@@ -92,6 +92,16 @@ async def search_docs(context: RunContext[AgentDeps], query: str) -> str:
 
 
 @function_tool
+async def search_document(
+    context: RunContext[Retriever], query: str
+) -> list[dict[str, int | str | None]]:
+    """Search the visitor's uploaded document and return evidence with page numbers."""
+    chunks = await asyncio.to_thread(select_relevant, context.userdata, query[:300], 3)
+    _log.info("search_document", hits=len(chunks))
+    return [{"page": chunk.page, "text": chunk.text} for chunk in chunks]
+
+
+@function_tool
 async def end_call(context: RunContext[AgentDeps]) -> None:
     """End the call when the person says goodbye or confirms they don't need anything else.
 
@@ -103,4 +113,4 @@ async def end_call(context: RunContext[AgentDeps]) -> None:
     await context.session.aclose()
 
 
-__all__ = ["end_call", "lookup_shipment", "search_docs"]
+__all__ = ["end_call", "lookup_shipment", "search_docs", "search_document"]

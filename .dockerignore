@@ -1,0 +1,22 @@
+# Nunca meter secretos ni artefactos locales en la imagen.
+.env
+.env.*
+!.env.example
+
+.venv/
+work/
+__pycache__/
+*.py[cod]
+
+.git/
+.gitignore
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.fastembed_cache/
+fastembed_cache/
+*.onnx
+
+dist/
+*.egg-info/

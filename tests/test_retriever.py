@@ -20,6 +20,7 @@ from ops_agent.rag.retriever import (
     Bm25Retriever,
     EmbeddingRetriever,
     Retriever,
+    SwitchableRetriever,
     select_relevant,
 )
 
@@ -144,3 +145,15 @@ def test_retrievers_satisfy_protocol() -> None:
     retrievers: list[Retriever] = [Bm25Retriever(CORPUS)]
     for retriever in retrievers:
         assert isinstance(retriever.min_score, float)
+
+
+def test_switchable_retriever_uses_the_active_threshold() -> None:
+    fallback = Bm25Retriever(CORPUS, min_score=1_000.0)
+    switchable = SwitchableRetriever(fallback)
+    query = "retry attempts and notify the recipient"
+
+    assert select_relevant(switchable, query) == []
+
+    switchable.replace(Bm25Retriever(CORPUS, min_score=0.0))
+
+    assert select_relevant(switchable, query)

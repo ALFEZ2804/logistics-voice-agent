@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from ops_agent.config import DEFAULT_CLAUDE_MODEL, Settings
+from ops_agent.config import DEFAULT_CLAUDE_MODEL, LiveKitSettings, Settings
 from ops_agent.logging import redact_event
 
 # Todas las variables que la config lee; se borran antes de cada test para aislar del
@@ -28,8 +28,12 @@ _ALL_VARS = (
     "LIVEKIT_URL",
     "LIVEKIT_API_KEY",
     "LIVEKIT_API_SECRET",
+    "LIVEKIT_AGENT_NAME",
     "SUPABASE_URL",
     "SUPABASE_KEY",
+    "UPSTASH_REDIS_REST_URL",
+    "UPSTASH_REDIS_REST_TOKEN",
+    "DEMO_REDIS_PREFIX",
 )
 
 # Mínimo para que la config valide (las tres claves requeridas + los campos de ElevenLabs).
@@ -110,6 +114,50 @@ def test_degrades_to_console_without_livekit(
     assert settings.livekit_api_key is None
     assert settings.livekit_api_secret is None
     assert settings.livekit_ready is False
+
+
+def test_web_settings_require_only_livekit_credentials(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set(
+        monkeypatch,
+        {
+            "LIVEKIT_URL": "wss://example.livekit.cloud",
+            "LIVEKIT_API_KEY": "lk-key",
+            "LIVEKIT_API_SECRET": "lk-secret",
+        },
+    )
+    settings = LiveKitSettings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.livekit_ready is True
+    assert settings.livekit_agent_name == "assistant-22db"
+
+
+def test_livekit_agent_name_defaults_to_ops_agent(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set(monkeypatch, _BASE_ENV)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.livekit_agent_name == "assistant-22db"
+
+
+def test_livekit_agent_name_blank_uses_default(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set(monkeypatch, {**_BASE_ENV, "LIVEKIT_AGENT_NAME": "  "})
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.livekit_agent_name == "assistant-22db"
+
+
+def test_livekit_agent_name_can_target_builder_agent(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set(monkeypatch, {**_BASE_ENV, "LIVEKIT_AGENT_NAME": "assistant-22db"})
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.livekit_agent_name == "assistant-22db"
 
 
 def test_livekit_ready_when_all_present(clean_env: None, monkeypatch: pytest.MonkeyPatch) -> None:

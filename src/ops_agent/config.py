@@ -1,17 +1,8 @@
-"""Configuración de la aplicación: única frontera con el entorno.
+"""Configuración tipada desde el entorno.
 
-`Settings(BaseSettings)` lee del `.env` los nombres CANÓNICOS exactos (los mismos que
-espera cada plugin de LiveKit) y no deja que ninguna otra parte del código toque
-`os.environ`. Decisiones que fija esta capa:
-
-- **Dual Deepgram**: el nombre canónico es ``DEEPGRAM_API_KEY``; se acepta ``DEEPGRAM_KEY``
-  como fallback defensivo (en el `demo-pilot` de Karumi la variable se llamaba así).
-- **Degradación a console**: las ``LIVEKIT_*`` son opcionales. Si faltan (o vienen
-  vacías), quedan en ``None`` y el agente corre en `console` sin fallar; su presencia no
-  fuerza `dev`/`start` — eso lo decide el subcomando de la CLI.
-- **Secretos**: las claves son ``SecretStr`` para que ni un `repr` ni un log accidental
-  las filtren. El valor crudo solo se extrae con ``.get_secret_value()`` al pasarlo
-  explícitamente a cada plugin.
+`LiveKitSettings` contiene solo la configuración que necesita la web para emitir tokens.
+`Settings` la amplía con las credenciales de los proveedores de voz que necesita el worker.
+Así, la web puede arrancar con solo credenciales LiveKit.
 """
 
 from __future__ import annotations
@@ -22,15 +13,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Default de latencia baja (verificado activo: 200K ctx, el Claude más rápido). Se puede
 # sobreescribir con CLAUDE_MODEL (p. ej. claude-sonnet-5) sin tocar código.
 DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5"
+DEFAULT_LIVEKIT_AGENT_NAME = "assistant-22db"
 
 
-class Settings(BaseSettings):
-    """Configuración tipada cargada desde el entorno / `.env`.
-
-    Instanciar sin argumentos en la app (lee `.env` + variables de entorno). En tests se
-    pasa ``Settings(_env_file=None)`` para aislarse del `.env` real y controlar el entorno
-    con ``monkeypatch``.
-    """
+class LiveKitSettings(BaseSettings):
+    """Credenciales mínimas para que la web emita tokens y despache un agente."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -38,6 +25,40 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    livekit_url: str | None = None
+    livekit_api_key: SecretStr | None = None
+    livekit_api_secret: SecretStr | None = None
+    livekit_agent_name: str = DEFAULT_LIVEKIT_AGENT_NAME
+
+    @field_validator("livekit_agent_name", mode="before")
+    @classmethod
+    def _agent_name_default_if_blank(cls, value: object) -> object:
+        """Un destino vacío se trata como el nombre de agente predeterminado."""
+        if isinstance(value, str) and not value.strip():
+            return DEFAULT_LIVEKIT_AGENT_NAME
+        return value
+
+    @field_validator("livekit_url", "livekit_api_key", "livekit_api_secret", mode="before")
+    @classmethod
+    def _blank_livekit_to_none(cls, value: object) -> object:
+        """Normaliza valores LiveKit vacíos para que se detecten como ausentes."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @property
+    def livekit_ready(self) -> bool:
+        """True solo cuando URL, API key y secreto están configurados."""
+        return (
+            self.livekit_url is not None
+            and self.livekit_api_key is not None
+            and self.livekit_api_secret is not None
+        )
+
+
+class Settings(LiveKitSettings):
+    """Configuración completa del worker de voz y sus herramientas."""
 
     # --- STT: Deepgram -------------------------------------------------------------
     deepgram_api_key: SecretStr = Field(
@@ -53,11 +74,6 @@ class Settings(BaseSettings):
     elevenlabs_voice_id: str
     elevenlabs_model: str
 
-    # --- LiveKit Cloud (fase 2) — opcionales: ausentes => degrada a console --------
-    livekit_url: str | None = None
-    livekit_api_key: SecretStr | None = None
-    livekit_api_secret: SecretStr | None = None
-
     # --- Supabase (opcional, reservado; no usado por el MVP) -----------------------
     supabase_url: str | None = None
     supabase_key: SecretStr | None = None
@@ -65,34 +81,37 @@ class Settings(BaseSettings):
     @field_validator("claude_model", mode="before")
     @classmethod
     def _model_default_if_blank(cls, value: object) -> object:
-        """``CLAUDE_MODEL`` vacío en el `.env` => usar el default de baja latencia."""
         if isinstance(value, str) and not value.strip():
             return DEFAULT_CLAUDE_MODEL
         return value
 
-    @field_validator(
-        "livekit_url",
-        "livekit_api_key",
-        "livekit_api_secret",
-        "supabase_url",
-        "supabase_key",
-        mode="before",
-    )
+    @field_validator("supabase_url", "supabase_key", mode="before")
     @classmethod
-    def _blank_to_none(cls, value: object) -> object:
-        """Un valor vacío en un opcional es "ausente": normaliza "" -> None.
-
-        Evita pasar cadenas vacías a LiveKit y hace fiable el chequeo ``is None``.
-        """
+    def _blank_supabase_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value
 
-    @property
-    def livekit_ready(self) -> bool:
-        """True solo si las tres ``LIVEKIT_*`` están; si no, el agente degrada a console."""
-        return (
-            self.livekit_url is not None
-            and self.livekit_api_key is not None
-            and self.livekit_api_secret is not None
-        )
+
+class DemoSettings(LiveKitSettings):
+    """Configuración mínima de la API documental, separada del worker de voz."""
+
+    upstash_redis_rest_url: str | None = None
+    upstash_redis_rest_token: SecretStr | None = None
+    demo_redis_prefix: str = "voice-doc:v1:dev"
+
+    @field_validator("upstash_redis_rest_url", mode="before")
+    @classmethod
+    def _redis_url_is_https(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str) or not value.startswith("https://"):
+            raise ValueError("UPSTASH_REDIS_REST_URL debe usar HTTPS")
+        return value.rstrip("/")
+
+    @field_validator("upstash_redis_rest_token", mode="before")
+    @classmethod
+    def _blank_redis_token_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
