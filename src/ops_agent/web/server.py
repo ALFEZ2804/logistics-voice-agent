@@ -126,9 +126,10 @@ async def prepare_document(
         from ..rag.retriever import Bm25Retriever
 
         Bm25Retriever(chunks)
-        document_id = await store.prepare(chunks, scope=_scope(request))
     except (RuntimeError, ValueError) as exc:
         return _error("invalid_document", str(exc), 422)
+    try:
+        document_id = await store.prepare(chunks, scope=_scope(request))
     except RateLimitedError as exc:
         return _error(
             "rate_limited", "Se ha alcanzado el límite temporal.", 429, retry_after=exc.retry_after
