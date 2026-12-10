@@ -35,6 +35,7 @@ from ..pdf_extract import (
     IngestionFailureError,
 )
 from ..rag.documents import MAX_DOCUMENT_CHUNKS
+from ..sample_corpus import sample_manifest
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_JSON = 8 * 1024
@@ -156,12 +157,34 @@ def _scope(request: Request, settings: DocumentSettings, source: CallSource) -> 
 @app.get("/api/config")
 async def config(request: Request, settings: Config) -> JSONResponse:
     local = settings.document_local_mode and _is_local(request) and os.environ.get("VERCEL") != "1"
+    supabase_store_available = bool(
+        settings.supabase_url and settings.supabase_publishable_key and settings.supabase_secret_key
+    )
+    library_available = local or supabase_store_available
+    calls_error_code = (
+        "calls_disabled"
+        if not settings.document_calls_enabled
+        else "library_unavailable"
+        if not library_available
+        else "call_unavailable"
+        if not (settings.livekit_url and settings.livekit_api_key and settings.livekit_api_secret)
+        else None
+    )
+    calls_enabled = calls_error_code is None
+    sample_calls_error_code = calls_error_code or (
+        None if local or settings.document_ip_hmac_secret else "sample_scope_unavailable"
+    )
+    sample_calls_enabled = sample_calls_error_code is None
     return _response(
         {
             "supabase_url": None if local else settings.supabase_url,
             "supabase_publishable_key": None if local else settings.supabase_publishable_key,
-            "uploads_enabled": settings.document_uploads_enabled
-            and (local or not settings.document_local_mode),
+            "library_available": library_available,
+            "calls_enabled": calls_enabled,
+            "calls_error_code": calls_error_code,
+            "sample_calls_enabled": sample_calls_enabled,
+            "sample_calls_error_code": sample_calls_error_code,
+            "uploads_enabled": settings.document_uploads_enabled and library_available,
             "upload_limits": {
                 "max_pdf_bytes": MAX_PDF_BYTES,
                 "max_pdf_pages": MAX_PDF_PAGES,
@@ -173,8 +196,10 @@ async def config(request: Request, settings: Config) -> JSONResponse:
 
 
 @app.get("/api/sample")
-async def sample(store: Backend) -> JSONResponse:
-    return _response(await store.sample())
+async def sample() -> JSONResponse:
+    # Keep the public demo chooser independent from private-library availability.
+    # Sample voice calls still require the shared document store in /api/calls.
+    return _response(sample_manifest())
 
 
 @app.post("/api/documents")
@@ -331,3 +356,4 @@ async def create_call(request: Request, settings: Config) -> JSONResponse:
 
 
 app.mount("/", StaticFiles(directory=str(_STATIC_DIR), html=True), name="static")
+

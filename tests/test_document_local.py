@@ -34,6 +34,11 @@ async def test_upload_to_claim_search_and_delete(tmp_path: Path) -> None:
             transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 40201)),
             base_url="http://127.0.0.1:8000",
         ) as client:
+            config = (await client.get("/api/config")).json()
+            assert config["library_available"] is True
+            assert config["uploads_enabled"] is True
+            assert config["calls_enabled"] is True
+            assert config["sample_calls_enabled"] is True
             samples = await client.get("/api/sample")
             assert samples.status_code == 200 and len(samples.json()["documents"]) == 3
 
@@ -104,3 +109,4 @@ async def test_upload_to_claim_search_and_delete(tmp_path: Path) -> None:
             ).status_code == 403
     finally:
         app.dependency_overrides.clear()
+

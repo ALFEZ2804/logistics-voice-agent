@@ -9,15 +9,16 @@ SAMPLE_TITLES = {
     "devoluciones.pdf": "Rutas del Prado · Devoluciones",
 }
 SAMPLE_QUESTIONS = [
-    "¿Cuántos intentos de entrega hace Rutas del Prado?",
-    "¿Qué documentación exige la incidencia INC-DAN-02 y en cuánto tiempo se escala?",
-    "¿Cuál es el plazo para solicitar una devolución?",
+    "How many delivery attempts does Rutas del Prado make?",
+    "What documents are required for incident INC-DAN-02, and how quickly is it escalated?",
+    "What is the deadline for requesting a return?",
 ]
 
 
 def sample_manifest() -> dict[str, object]:
     return {
-        "title": "Ejemplo de logística ficticia",
+        "title": "Fictional logistics sample",
         "documents": [{"sample_key": key, "title": title} for key, title in SAMPLE_TITLES.items()],
         "questions": SAMPLE_QUESTIONS,
     }
+

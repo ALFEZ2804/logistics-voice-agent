@@ -2,6 +2,55 @@ const $ = (id) => document.getElementById(id);
 const MAX_UPLOADS = 2;
 const TOPIC = "documents.citations.v1";
 const SAMPLE_KEYS = ["entregas.pdf", "incidencias.pdf", "devoluciones.pdf"];
+const API_MESSAGES = {
+  library_unavailable: "Private document storage is not configured. For local use, enable DOCUMENT_LOCAL_MODE. For a deployed workspace, configure the Supabase URL, publishable key, and server key.",
+  storage_quota: "Storage is full. Free up space or check your plan.",
+  storage_too_large: "The file exceeds the storage limit. Reduce the PDF size.",
+  unauthorized: "Your session has expired. Sign in again to continue.",
+  local_only: "Local document storage only accepts requests from this computer. Open the app at localhost.",
+  uploads_disabled: "Uploads are disabled. Enable DOCUMENT_UPLOADS_ENABLED only after local storage or private Supabase Storage is configured.",
+  calls_disabled: "Voice calls are disabled here. Configure the voice worker, then enable DOCUMENT_CALLS_ENABLED.",
+  call_unavailable: "Voice calling is not configured. Check the LiveKit URL and server credentials.",
+  sample_scope_unavailable: "The public demo needs DOCUMENT_IP_HMAC_SECRET before voice calls can be enabled.",
+  sample_unavailable: "The demo documents are not ready in shared storage. Seed the logistics sample PDFs, then try again.",
+  document_not_found: "This document is no longer available. Refresh the library and try again.",
+  library_full: "The library is full. Delete a document before adding another.",
+  upload_missing: "The uploaded file is not available yet. Choose the PDF again to retry.",
+  size_mismatch: "The uploaded file does not match its reservation. Choose the PDF again.",
+  retry_unavailable: "This document cannot be retried. Choose the PDF again.",
+  documents_not_ready: "One or more selected documents are not ready. Wait for processing or update your selection.",
+  rate_limited: "Too many calls were started. Wait briefly, then try again.",
+  invalid_request: "The request contains invalid information. Review the fields and try again.",
+  too_large: "The request is too large. Reduce the file size and try again.",
+  unsupported_media_type: "This file type is not supported. Choose a text-based PDF.",
+  invalid_pdf: "The PDF is damaged or invalid. Export a fresh copy and upload it again.",
+  no_text: "The PDF has no selectable text. Apply OCR or upload a text-based version.",
+  encrypted_pdf: "The PDF is password-protected. Remove its password before uploading it.",
+  document_too_large: "The PDF exceeds the processing limits. Split it into smaller files.",
+  page_limit: "The PDF exceeds the page limit. Split it into smaller files.",
+  text_limit: "The extracted text exceeds the limit. Split the PDF into smaller files.",
+  chunk_limit: "The PDF creates too many text sections. Split it into smaller files.",
+  processing_timeout: "Processing took too long. Retry from the library; simplify the PDF if it happens again.",
+  provider_unavailable: "The processing service is temporarily unavailable. Try again later.",
+  ingestion_unavailable: "PDF processing failed temporarily. Retry from the library.",
+};
+const RETRYABLE_CODES = new Set(["rate_limited", "processing_timeout", "provider_unavailable", "ingestion_unavailable"]);
+
+function userError(error) {
+  if (error?.code && API_MESSAGES[error.code]) {
+    return { message: API_MESSAGES[error.code], retryable: RETRYABLE_CODES.has(error.code) };
+  }
+  if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+    return { message: "The request timed out. Check your connection and try again.", retryable: true };
+  }
+  if (error instanceof TypeError) {
+    return { message: "Could not reach the service. Check your connection and try again.", retryable: true };
+  }
+  if (error?.httpStatus >= 500) {
+    return { message: "The service is temporarily unavailable. Check your connection and try again.", retryable: true };
+  }
+  return { message: "The request could not be completed. Review the file or settings and try again.", retryable: false };
+}
 
 const state = {
   source: null,
@@ -52,10 +101,14 @@ async function request(path, { method = "GET", json, body, signal, library, head
   signal.throwIfAborted();
   if (!response.ok) {
     const wait = response.headers.get("Retry-After");
-    const message = data.error?.message ?? "The operation could not be completed.";
+    const code = data.error?.code;
+    const message = (code && API_MESSAGES[code]) || (response.status >= 500
+      ? "The service is temporarily unavailable. Check your connection and try again."
+      : "The request could not be completed. Review the file or settings and try again.");
     throw Object.assign(new Error(wait ? `${message} Try again in ${wait} seconds.` : message), {
       httpStatus: response.status,
-      code: data.error?.code,
+      code,
+      retryable: code ? RETRYABLE_CODES.has(code) : response.status >= 500,
     });
   }
   return data;
@@ -125,6 +178,7 @@ $("sampleBtn").onclick = () => busy($("sampleBtn"), async () => {
   status("status", "Loading the demo…");
   try {
     const { questions } = await request("/api/sample");
+    await configuration();
     $("suggestions").replaceChildren(...(questions ?? []).map((question, index) => {
       const item = document.createElement("li");
       item.className = "suggestion";
@@ -139,7 +193,7 @@ $("sampleBtn").onclick = () => busy($("sampleBtn"), async () => {
     }));
     setSource("sample");
   } catch (error) {
-    status("status", error.message, true);
+    status("status", userError(error).message, true);
   }
 });
 
@@ -158,6 +212,20 @@ async function openLibrary() {
     const mib = Math.round(limits.max_pdf_bytes / (1024 * 1024));
     $("pdfHelp").textContent = `Or click to choose them. Text-based PDFs only, no password: up to ${mib} MiB, ${limits.max_pdf_pages} pages, ${limits.max_extracted_chars.toLocaleString("en-US")} characters and ${limits.max_document_chunks} chunks. No OCR.`;
     $("pdfLimitLabel").textContent = `PDF · MAX ${mib} MiB`;
+  }
+  if (!config.library_available) {
+    resetLibrary();
+    state.library = { owner: "unavailable", abort: new AbortController() };
+    setSource("library");
+    $("addDocumentBtn").hidden = true;
+    $("upload").hidden = true;
+    $("uploadsOff").hidden = true;
+    renderError({
+      code: "library_unavailable",
+      message: API_MESSAGES.library_unavailable,
+      retryable: false,
+    });
+    return;
   }
   if (config.supabase_url && config.supabase_publishable_key && !state.supabase) {
     const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm");
@@ -199,13 +267,16 @@ async function openLibrary() {
   $("addDocumentBtn").hidden = !config.uploads_enabled;
   $("upload").hidden = !config.uploads_enabled || !state.uploadOpen;
   $("addDocumentBtn").setAttribute("aria-expanded", String(!$("upload").hidden));
-  $("uploadsOff").hidden = config.uploads_enabled;
+  $("uploadsOff").hidden = config.uploads_enabled || !config.library_available;
+  $("uploadsOff").textContent = config.library_available
+    ? "Uploads are disabled. Enable DOCUMENT_UPLOADS_ENABLED after confirming this workspace is private and its storage is ready."
+    : API_MESSAGES.library_unavailable;
   await refreshDocuments(true);
 }
 
 $("libraryBtn").onclick = () => busy($("libraryBtn"), async () => {
   try { await openLibrary(); }
-  catch (error) { status("status", error.message, true); }
+  catch (error) { status("status", userError(error).message, true); }
 });
 
 $("login").onsubmit = (event) => {
@@ -276,8 +347,8 @@ $("logout").onclick = () => busy($("logout"), async () => {
   await closingCall;
   if (failure) {
     try { await openLibrary(); }
-    catch (error) { status("libraryStatus", error.message, true); }
-  status("status", "Could not sign out. Please try again.", true);
+    catch (error) { status("libraryStatus", userError(error).message, true); }
+    status("status", "Could not sign out. Please try again.", true);
     return;
   }
   showLibraryLogin();
@@ -309,14 +380,29 @@ const activeSelection = () => state.documents.filter((document) => ready(documen
 
 function updateCallButton() {
   const selection = activeSelection();
-  const canCall = !!state.source && (state.source === "sample" || selection.length > 0);
+  const sample = state.source === "sample";
+  const callsEnabled = sample
+    ? state.configuration?.sample_calls_enabled
+    : state.configuration?.calls_enabled;
+  const canCall = !!state.source && Boolean(callsEnabled) && (sample || selection.length > 0);
   $("callBtn").disabled = !!state.call || !canCall;
   $("mobileCall").disabled = !!state.call || !canCall;
-  $("callHint").textContent = state.source === "sample"
-    ? "DEMO · THREE SOURCES READY"
-    : state.source === "library" && !selection.length
-      ? "SELECT AT LEAST ONE DOCUMENT"
-      : `${selection.length} DOCUMENT${selection.length === 1 ? "" : "S"} IN CONVERSATION`;
+  const errorCode = sample
+    ? state.configuration?.sample_calls_error_code
+    : state.configuration?.calls_error_code;
+  const showCallError = !callsEnabled && !(state.source === "library" && errorCode === "library_unavailable");
+  status("callConfigStatus", showCallError
+    ? API_MESSAGES[errorCode] ?? "Voice calls are not configured in this environment."
+    : "", showCallError);
+  $("callHint").textContent = !state.source
+    ? "CHOOSE AN AGENT TO CONNECT"
+    : !callsEnabled
+      ? "VOICE CALLING UNAVAILABLE"
+      : sample
+        ? "DEMO · THREE SOURCES READY"
+        : !selection.length
+          ? "SELECT AT LEAST ONE DOCUMENT"
+          : `${selection.length} DOCUMENT${selection.length === 1 ? "" : "S"} IN CONVERSATION`;
   $("mobileCallLabel").textContent = state.source === "sample"
     ? "DEMO · 3 SOURCES"
     : `${selection.length} DOCUMENT${selection.length === 1 ? "" : "S"} SELECTED`;
@@ -372,22 +458,29 @@ function renderEmpty() {
   $("documents").replaceChildren(empty);
 }
 
-function renderError(message) {
+function renderError(error) {
+  status("libraryStatus", "");
   const empty = document.createElement("div");
   empty.className = "empty empty--error";
+  empty.setAttribute("role", "alert");
   const mark = document.createElement("span");
   mark.className = "empty__mark";
   mark.textContent = "!";
   const title = document.createElement("h3");
-  title.textContent = "Could not load the library";
+  title.textContent = error.code === "library_unavailable" || error.code === "local_only"
+    ? "Library setup required"
+    : "Could not load the library";
   const text = document.createElement("p");
-  text.textContent = message;
-  const action = document.createElement("button");
-  action.type = "button";
-  action.className = "btn btn--ghost";
-  action.textContent = "Retry";
-  action.onclick = () => busy(action, () => refreshDocuments(true));
-  empty.append(mark, title, text, action);
+  text.textContent = error.message;
+  empty.append(mark, title, text);
+  if (error.retryable) {
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "btn btn--ghost";
+    action.textContent = "Retry";
+    action.onclick = () => busy(action, () => refreshDocuments(true));
+    empty.append(action);
+  }
   $("documents").replaceChildren(empty);
 }
 
@@ -422,7 +515,7 @@ async function openDocument(documentId, page = 1, errorTarget = "citationError")
   const call = state.call;
   const tab = window.open("about:blank", "_blank");
   if (!tab) {
-    status(errorTarget, "Permite las ventanas emergentes para abrir las citas.", true);
+    status(errorTarget, "Allow pop-ups to open document citations.", true);
     return;
   }
   tab.opener = null;
@@ -634,8 +727,9 @@ async function refreshDocuments(resetDeadline = false) {
     }
   } catch (error) {
     if (state.library !== library || refresh.signal.aborted || state.source !== "library") return;
-    status("libraryStatus", `${error.message} Pulsa Actualizar para reintentar.`, true);
-    if (!state.documents.length) renderError(error.message);
+    const failure = { ...userError(error), code: error.code };
+    if (!state.documents.length) renderError(failure);
+    else status("libraryStatus", failure.message, true);
     if (hasPendingDocuments() && Date.now() < state.pollUntil) state.poll = setTimeout(refreshDocuments, 3000);
   }
 }
@@ -693,15 +787,15 @@ function renderUploads(duplicateNames = []) {
         renderUploads();
         $("dropzone").focus();
       }, "queue__dismiss");
-      dismiss.setAttribute("aria-label", `Ocultar aviso de ${item.name}`);
+      dismiss.setAttribute("aria-label", `Dismiss notice for ${item.name}`);
       actions.append(dismiss);
     }
     row.append(name, label, actions);
     return row;
   }));
 
-  if (duplicateNames.length === 1) status("uploadStatus", `«${duplicateNames[0]}» ya se había añadido.`);
-  else if (duplicateNames.length > 1) status("uploadStatus", `Se han omitido ${duplicateNames.length} archivos con contenido repetido.`);
+  if (duplicateNames.length === 1) status("uploadStatus", `“${duplicateNames[0]}” was already added.`);
+  else if (duplicateNames.length > 1) status("uploadStatus", `${duplicateNames.length} duplicate files were skipped.`);
   else status("uploadStatus", "");
 }
 
@@ -709,7 +803,7 @@ function applyUploadStatus(item, result) {
   const next = pending(result) ? "processing" : { ready: "ready", failed: "error" }[result.status];
   if (!next) return false;
   const message = next === "error"
-    ? ingestionErrors[result.error_code] ?? "No se pudo procesar el PDF."
+    ? ingestionErrors[result.error_code] ?? "The PDF could not be processed. Choose it again to retry."
     : "";
   const changed = item.status !== next || item.message !== message;
   Object.assign(item, { status: next, message, retryable: false, file: null });
@@ -751,16 +845,16 @@ async function uploadFile(item, library) {
         .some((code) => ["409", "Duplicate", "ResourceAlreadyExists"].includes(code))) {
         const code = error.code ?? error.error;
         if (code === "EntityTooLarge" || String(error.statusCode) === "413") {
-          throw Object.assign(new Error("Supera el tamaño permitido. Reduce el PDF."), {
+          throw Object.assign(new Error("The file exceeds the storage limit. Reduce the PDF size."), {
             code: "storage_too_large", httpStatus: 413,
           });
         }
         if (String(code).includes("storage_size_quota") || String(error.statusCode) === "402") {
-          throw Object.assign(new Error("La cuota de almacenamiento está agotada. Libera espacio o consulta el plan."), {
+          throw Object.assign(new Error("Storage is full. Free up space or check your plan."), {
             code: "storage_quota",
           });
         }
-        throw new Error("No se pudo transferir el PDF. Reintenta más tarde.");
+        throw new Error("The PDF could not be uploaded. Check your connection and try again later.");
       }
       result = await request(`/api/documents/${id}/complete`, { method: "POST", library });
     } else if (upload) {
@@ -772,17 +866,17 @@ async function uploadFile(item, library) {
       });
     }
     if (state.library !== library) return;
-    if (!applyUploadStatus(item, result)) throw new Error("No se confirmó la subida del PDF.");
+    if (!applyUploadStatus(item, result)) throw new Error("The upload was not confirmed. Choose the PDF again to retry.");
   } catch (error) {
     if (state.library !== library) return;
     item.status = "error";
     item.message = error.httpStatus === 413
-      ? "Supera el tamaño permitido. Reduce el PDF antes de subirlo."
+      ? "The PDF exceeds the upload limit. Reduce its size before uploading."
       : error.code === "library_full"
-        ? "La biblioteca está llena. Elimina un PDF antes de subir otro."
+        ? API_MESSAGES.library_full
         : error.code === "storage_quota"
           ? error.message
-        : error.name === "TimeoutError" ? "La subida tardó demasiado. Reintenta." : error.message;
+        : error.name === "TimeoutError" ? "The upload timed out. Check your connection and try again." : error.message;
     item.retryable = ![413, 422].includes(error.httpStatus) &&
       !["library_full", "storage_quota"].includes(error.code);
     if (!item.retryable) item.file = null;
@@ -805,13 +899,13 @@ async function uploadFiles(files, library) {
     if (state.library !== library) return;
     if (!/\.pdf$/i.test(file.name) || !file.size || file.size > maxPdf) {
       state.uploads.set(Symbol(), {
-        name: file.name || "Archivo",
+        name: file.name || "File",
         status: "error",
         message: !file.size
-          ? "El archivo está vacío."
+          ? "The file is empty."
           : file.size > maxPdf
-            ? `Supera los ${Math.round(maxPdf / (1024 * 1024))} MiB. Reduce el PDF antes de subirlo.`
-            : "No es un PDF.",
+            ? `The file exceeds ${Math.round(maxPdf / (1024 * 1024))} MiB. Reduce the PDF before uploading.`
+            : "This is not a PDF file.",
       });
       renderUploads();
       continue;
@@ -820,7 +914,7 @@ async function uploadFiles(files, library) {
     try { digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer()); }
     catch {
       if (state.library !== library) return;
-      state.uploads.set(Symbol(), { name: file.name, status: "error", message: "No se pudo leer el archivo." });
+      state.uploads.set(Symbol(), { name: file.name, status: "error", message: "The file could not be read." });
       renderUploads();
       continue;
     }
@@ -829,7 +923,7 @@ async function uploadFiles(files, library) {
     const key = `${library.owner}:${hex}`;
     let reservation = state.reservations.get(key);
     if (!reservation) {
-      const title = (file.name.replace(/\.pdf$/i, "").trim() || "Documento").slice(0, 120);
+      const title = (file.name.replace(/\.pdf$/i, "").trim() || "Document").slice(0, 120);
       reservation = { id: crypto.randomUUID(), title };
       state.reservations.set(key, reservation);
     }
@@ -917,7 +1011,7 @@ function renderCitations(items) {
     if (item.sample_key && SAMPLE_KEYS.includes(item.sample_key)) {
       const link = document.createElement("a");
       link.className = "source__open";
-      link.textContent = "Abrir ↗";
+      link.textContent = "Open ↗";
       link.href = `/examples/${item.sample_key}#page=${item.page}`;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
@@ -926,7 +1020,7 @@ function renderCitations(items) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "source__open";
-      button.textContent = "Abrir ↗";
+      button.textContent = "Open ↗";
       button.onclick = () => busy(button, () => openDocument(item.document_id, item.page));
       row.append(button);
     }
@@ -991,7 +1085,7 @@ function openCall(call) {
   renderCitations([]);
   status("citationError", "");
   $("muteBtn").disabled = true;
-  $("muteBtn").textContent = "Silenciar micro";
+  $("muteBtn").textContent = "Mute microphone";
   $("muteBtn").setAttribute("aria-pressed", "false");
   $("muteBtn").removeAttribute("aria-busy");
   $("muteBtn").classList.remove("is-muted");
@@ -1118,7 +1212,7 @@ function wireCall(call, { RoomEvent, Track }) {
       call.agentTimer = null;
     } else if (call.connection === "connected" && !call.agentTimer) {
       call.agentTimer = setTimeout(() => {
-        if (state.call === call) void endCall("El agente no llegó a estar disponible. Vuelve a intentarlo.", true);
+        if (state.call === call) void endCall("The agent did not become available. Start a new conversation to try again.", true);
       }, 60_000);
     }
     renderCallState(call);
@@ -1136,7 +1230,7 @@ function wireCall(call, { RoomEvent, Track }) {
     clearTimeout(call.agentTimer);
     call.agentTimer = null;
     call.reconnectTimer = setTimeout(() => {
-      if (state.call === call) void endCall("No se pudo recuperar la conexión.", true);
+      if (state.call === call) void endCall("The connection could not be restored. Start a new conversation.", true);
     }, 30_000);
     renderCallState(call);
   };
@@ -1145,7 +1239,7 @@ function wireCall(call, { RoomEvent, Track }) {
   room.on(RoomEvent.Reconnecting, reconnecting);
   room.on(RoomEvent.Reconnected, connected);
   room.on(RoomEvent.Disconnected, () => {
-    if (state.call === call && call.startedAt) void endCall("Se ha cerrado la conexión de voz.", true);
+    if (state.call === call && call.startedAt) void endCall("The voice connection was closed.", true);
   });
   room.on(RoomEvent.ParticipantConnected, syncAgent);
   room.on(RoomEvent.ParticipantDisconnected, syncAgent);
@@ -1172,7 +1266,7 @@ function wireCall(call, { RoomEvent, Track }) {
       const result = JSON.parse(await reader.readAll());
       if (state.call === call && result.v === 1 && Array.isArray(result.citations)) renderCitations(result.citations);
     } catch {
-      if (state.call === call) status("citationError", "No se pudieron leer las citas.", true);
+      if (state.call === call) status("citationError", "Document citations could not be read.", true);
     }
   });
   room.registerTextStreamHandler("documents.errors.v1", async (reader, participantInfo) => {
@@ -1180,10 +1274,10 @@ function wireCall(call, { RoomEvent, Track }) {
     try {
       const result = JSON.parse(await reader.readAll());
       if (state.call === call && result.v === 1 && result.error === "audio_unavailable") {
-        await endCall("El audio del agente ha fallado. Inicia otra llamada para reintentarlo.", true);
+        await endCall("Agent audio failed. Start a new conversation to try again.", true);
       }
     } catch {
-      if (state.call === call) await endCall("Se perdió el audio del agente. Inicia otra llamada.", true);
+      if (state.call === call) await endCall("Agent audio was lost. Start a new conversation.", true);
     }
   });
 }
@@ -1214,12 +1308,12 @@ async function startCall(event) {
     if (call.startedAt) $("callTimer").textContent = formatDuration(Date.now() - call.startedAt);
   }, 1000);
   call.setupTimer = setTimeout(() => {
-    if (state.call === call) void endCall("La conexión o el permiso de micrófono tardó demasiado.", true);
+    if (state.call === call) void endCall("The connection or microphone permission timed out.", true);
   }, 60_000);
 
   try {
     if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error("Abre la página con HTTPS o desde localhost para usar el micrófono.");
+      throw new Error("Open this page over HTTPS or from localhost to use your microphone.");
     }
     startViz(call);
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1229,9 +1323,9 @@ async function startCall(event) {
     }
     call.stream = stream;
     call.mic = stream.getAudioTracks()[0];
-    if (!call.mic || call.mic.readyState === "ended") throw new Error("No hay un micrófono disponible.");
+    if (!call.mic || call.mic.readyState === "ended") throw new Error("No microphone is available.");
     call.mic.addEventListener("ended", () => {
-      if (state.call === call) void endCall("Se ha perdido el acceso al micrófono.", true);
+      if (state.call === call) void endCall("Microphone access was lost.", true);
     }, { once: true });
     setVizTrack(call, "user", call.mic);
     call.connection = "connecting";
@@ -1268,23 +1362,22 @@ async function startCall(event) {
     const seconds = Math.min(Number(payload.max_call_seconds) || 240, 240);
     const remaining = seconds * 1000 - (Date.now() - call.startedAt);
     call.timer = setTimeout(() => {
-      if (state.call === call) void endCall("La llamada ha terminado por límite de tiempo.");
+      if (state.call === call) void endCall("The conversation ended because it reached the time limit.");
     }, Math.max(0, remaining));
   } catch (error) {
     if (state.call !== call) return;
     const micErrors = {
-      NotAllowedError: "Permite el acceso al micrófono en el navegador y vuelve a intentarlo.",
-      NotFoundError: "Conecta un micrófono y vuelve a intentarlo.",
-      NotReadableError: "El micrófono no está disponible. Comprueba si lo usa otra aplicación.",
-      SecurityError: "El navegador bloqueó el micrófono para esta página.",
+      NotAllowedError: "Allow microphone access in your browser, then try again.",
+      NotFoundError: "Connect a microphone, then try again.",
+      NotReadableError: "The microphone is unavailable. Check whether another app is using it.",
+      SecurityError: "Your browser blocked microphone access for this page.",
     };
-    const message = (call.connection === "permission" && micErrors[error.name]) ||
-      (error.name === "TimeoutError" ? "La conexión tardó demasiado." : error.message);
+    const message = (call.connection === "permission" && micErrors[error.name]) || userError(error).message;
     await endCall(message, true);
   }
 }
 
-async function endCall(note = "Llamada finalizada.", error = false) {
+async function endCall(note = "Conversation ended.", error = false) {
   const call = state.call;
   if (!call) return;
   state.call = null;
@@ -1328,10 +1421,10 @@ $("muteBtn").onclick = async () => {
     else await mic.mute();
     call.mediaError = "";
   } catch {
-    call.mediaError = "No se pudo cambiar el estado del micrófono. Vuelve a intentarlo.";
+    call.mediaError = "The microphone state could not be changed. Try again.";
   }
   if (state.call !== call) return;
-  button.textContent = mic.isMuted ? "Activar micro" : "Silenciar micro";
+  button.textContent = mic.isMuted ? "Unmute microphone" : "Mute microphone";
   button.classList.toggle("is-muted", mic.isMuted);
   button.setAttribute("aria-pressed", String(mic.isMuted));
   button.removeAttribute("aria-busy");
@@ -1345,7 +1438,7 @@ $("enableAudio").onclick = async () => {
     await call.room.startAudio();
     call.mediaError = "";
   } catch {
-    call.mediaError = "El navegador bloqueó el audio. Pulsa Activar audio para reintentar.";
+    call.mediaError = "Your browser blocked audio. Select Enable audio to try again.";
   }
   if (state.call === call) renderCallState(call);
 };
@@ -1370,3 +1463,4 @@ window.addEventListener("pagehide", () => { void endCall(); });
 
 setLanguage("es");
 updateCallButton();
+
