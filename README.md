@@ -1,4 +1,6 @@
-# livekit-ops-agent
+# Logistics Voice Agent
+
+[![Tests](https://github.com/ALFEZ2804/logistics-voice-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/ALFEZ2804/logistics-voice-agent/actions/workflows/tests.yml)
 
 Agente de voz para conversar con PDFs con texto seleccionable. Puedes probar tres documentos ficticios sin cuenta o, en un entorno con subidas habilitadas, entrar con una cuenta invitada y consultar tu biblioteca. La consola histórica de logística usa los Markdown y envíos locales.
 
@@ -8,7 +10,6 @@ En PowerShell:
 
 ```powershell
 uv sync
-
 # Terminal web
 $env:DOCUMENT_LOCAL_MODE = 'true'
 $env:DOCUMENT_UPLOADS_ENABLED = 'true'
@@ -67,4 +68,4 @@ datos de esa prueba. El script solo permite URLs de loopback y no necesita prove
 
 ## Despliegue
 
-Web, worker de voz y worker de ingesta se despliegan por separado. El orden, rollback, variables y limpieza están en [`DEPLOY.md`](DEPLOY.md). La especificación vigente está en [`SPEC.md`](SPEC.md).
+Web, worker de voz y worker de ingesta se despliegan por separado. El orden, rollback, variables y limpieza están en [`DEPLOY.md`](DEPLOY.md). La especificación vigente está en [`SPEC.md`](SPEC.md); consulta [`ARCHITECTURE.md`](ARCHITECTURE.md) para el mapa y [`ARCHITECTURE_AUDIT.md`](ARCHITECTURE_AUDIT.md) para el diagnóstico de rendimiento.
