@@ -10,6 +10,7 @@
 - Local settings resolve LiveKit URL/key/secret and all voice provider fields, but no complete Supabase credentials. Local mode uses SQLite.
 
 ## Verified local runtime
+- The effective `.env` defaults are `DOCUMENT_LOCAL_MODE=false`, `DOCUMENT_UPLOADS_ENABLED=false`, `DOCUMENT_CALLS_ENABLED=false` and dispatch `assistant-22db`; these values explain failures when launching without the README's terminal overrides. The running web/voice processes explicitly use local mode and `ops-documents-local`. All three sample PDFs exist on disk. Local SQLite requires no Supabase or ingestion worker.
 - Outside the command sandbox, web on `127.0.0.1:18010` returned 200 for `/`, `/api/config`, `/api/sample` and sample PDF. Config reported library/calls/sample calls available. Worker registered as `ops-documents-local` on LiveKit Agents 1.6.8. The command sandbox blocked localhost and LiveKit DNS; this was not an application failure.
 - An isolated disposable PDF passed reserve 201, upload 201/ready, list, preview 200 with matching bytes, call reservation 201 with token, sample call reservation 201, and deletion 202. Existing user PDFs were not touched.
 - One live audio test connected and received the greeting. STT correctly transcribed the English question, but the Spanish sample PDF yielded 0 retrieved chunks and a documented abstention; no citation. First response audio started 1120 ms after the question. A same-language English PDF was prepared, but automatic approval review rejected a second provider call; audio/citation acceptance remains unverified.
@@ -23,11 +24,13 @@
 
 ## Production blockers
 - Alberto authorized a new Supabase project in `ALFEZ2804's Org` (`lwdczodbrovsvaatkesr`) and `eu-west-1` after the cost quote returned $0/month. Project `rag-voice-agent` (`lnczdocrckxdvouujbzi`) is `ACTIVE_HEALTHY`. All six repository migrations were applied; their remote history was aligned to the repository timestamps. Six public tables have RLS enabled, the `voice-documents` bucket is private and PDF-only, and Supabase security/performance/health checks returned no warnings. No sample documents or users are present yet.
-- Vercel Production now has the Supabase URL, publishable key, `DOCUMENT_LOCAL_MODE=false`, and both feature flags set to false. These changes have **not** been redeployed and do not supply the missing server secret, LiveKit credentials or HMAC secret. The Supabase connector does not expose a server secret; the Dashboard requires Alberto to sign in. Ingestion also lacks a configured OpenAI key and a confirmed host. Calls and uploads remain disabled in production.
+- Vercel Production now has the Supabase URL, publishable key, `DOCUMENT_LOCAL_MODE=false`, and both feature flags set to false. These do not supply the missing server secret, LiveKit credentials or HMAC secret. The Supabase connector does not expose a server secret; the Dashboard requires Alberto to sign in. Ingestion also lacks a configured OpenAI key and a confirmed host. Calls and uploads remain disabled in production.
+- A later production deployment `dpl_kFT4uQTUGT1Nepuuiqvu9q5QtFM7` still serves `0ded5f5` but includes the new non-secret environment. Actual public HTTP checks returned `/api/config` 200 with `library_available=false`, `calls_enabled=false`, `uploads_enabled=false`; `/api/sample` 200 with `sample_available=false`; and the static `entregas.pdf` 200. This is a confirmed backend configuration failure, not a missing static PDF.
+- The new Supabase database currently has 0 Auth users, documents, pages and Storage objects. `pgvector` 0.8.2 is installed; 17 public indexes and five document functions exist. All six application tables have RLS, no browser-role table grants, and the bucket is private. The public Auth settings endpoint reports `disable_signup=false`, contrary to the intended invite-only policy; this must be changed in the Dashboard before inviting testers. No private-library or ingestion runtime check has passed.
 - Vercel domain lookup and same-team CLI fallback both returned 403 for `rag-voice-agent.vercel.app`; do not reassign it without ownership evidence.
 - Auto-review rejected `vercel_web_fetch_vercel_url` because it may create a temporary authenticated share link. Actual public production API response was not retrieved through that tool.
 - Auto-review initially rejected the prepared Git commit because it did not treat the pasted request as explicit authorization under `AGENTS.md`; Alberto subsequently authorized commit, push and draft PR directly. He declined a second provider voice test, which remains pending.
-- No Railway CLI was found. LiveKit Cloud lists one deployed agent `assistant-22db` (`CA_i7FNSKT79H8u`), version `hwxYVrCKQRya`, status `Sleeping`, deployed 2026-12-07; its compatibility with the current document flow is unverified. The local worker registration alone does not establish production readiness.
+- No Railway CLI was found. LiveKit Cloud lists one deployed agent `assistant-22db` (`CA_i7FNSKT79H8u`), version `hwxYVrCKQRya`, status `Sleeping`, deployed 2026-12-07; its secrets listing is empty. Its compatibility with the current document flow is unverified. The local worker registration alone does not establish production readiness.
 
 ## Acceptance matrix
 | Gate | Local | Production |
@@ -49,6 +52,6 @@
 | Desktop/mobile | PASS desktop; NOT TESTED mobile | NOT TESTED |
 
 ## Next
-- Draft PR #4 is open from `codex/recovery-20261211` at `03973e6`; GitHub Tests passed and its Vercel preview is `READY`. It is not merged and production still serves `0ded5f5`.
+- Draft PR #4 is open from `codex/recovery-20261211`; its code change at `03973e6` passed GitHub Tests and its Vercel preview was `READY`. Documentation was updated at `9b099b1`. The PR is not merged and production still serves `0ded5f5`.
 - Alberto must sign in to the Supabase Dashboard so the server secret and Auth registration settings can be configured without sending credentials through chat. Then configure the remaining secrets in the appropriate hosts, seed the three sample PDFs, deploy ingesta and voz, redeploy web, and verify the actual production URL end to end. Resolve ownership of the desired Vercel hostname separately.
 - A second provider voice call and mobile visual check remain pending.
