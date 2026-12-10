@@ -160,14 +160,19 @@ async def config(request: Request, settings: Config) -> JSONResponse:
     supabase_store_available = bool(
         settings.supabase_url and settings.supabase_publishable_key and settings.supabase_secret_key
     )
-    library_available = local or supabase_store_available
+    library_available = local or (not settings.document_local_mode and supabase_store_available)
     calls_error_code = (
         "calls_disabled"
         if not settings.document_calls_enabled
         else "library_unavailable"
         if not library_available
         else "call_unavailable"
-        if not (settings.livekit_url and settings.livekit_api_key and settings.livekit_api_secret)
+        if not (
+            settings.livekit_url
+            and urlsplit(settings.livekit_url).scheme in ("ws", "wss")
+            and settings.livekit_api_key
+            and settings.livekit_api_secret
+        )
         else None
     )
     calls_enabled = calls_error_code is None
@@ -375,4 +380,3 @@ async def create_call(request: Request, settings: Config) -> JSONResponse:
 
 
 app.mount("/", StaticFiles(directory=str(_STATIC_DIR), html=True), name="static")
-
