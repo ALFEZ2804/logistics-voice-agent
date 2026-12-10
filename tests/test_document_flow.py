@@ -58,6 +58,8 @@ async def test_public_sample_manifest_does_not_require_private_library(
     body = response.json()
     assert len(body["documents"]) == 3
     assert len(body["questions"]) == 3
+    assert body["sample_available"] is False
+    assert body["sample_error_code"] == "sample_store_unavailable"
 
     config = (await client.get("/api/config")).json()
     assert config["library_available"] is False

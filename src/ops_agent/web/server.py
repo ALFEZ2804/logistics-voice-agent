@@ -196,10 +196,29 @@ async def config(request: Request, settings: Config) -> JSONResponse:
 
 
 @app.get("/api/sample")
-async def sample() -> JSONResponse:
+async def sample(request: Request, settings: Config) -> JSONResponse:
     # Keep the public demo chooser independent from private-library availability.
     # Sample voice calls still require the shared document store in /api/calls.
-    return _response(sample_manifest())
+    sample_available = False
+    error_code: str | None = "sample_store_unavailable"
+    try:
+        await get_backend(request, settings).sample()
+    except DocumentError as error:
+        error_code = (
+            "sample_store_unavailable"
+            if error.code == "library_unavailable"
+            else "sample_unavailable"
+        )
+    else:
+        sample_available = True
+        error_code = None
+    return _response(
+        {
+            **sample_manifest(),
+            "sample_available": sample_available,
+            "sample_error_code": error_code,
+        }
+    )
 
 
 @app.post("/api/documents")

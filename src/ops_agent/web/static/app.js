@@ -13,6 +13,7 @@ const API_MESSAGES = {
   call_unavailable: "Voice calling is not configured. Check the LiveKit URL and server credentials.",
   sample_scope_unavailable: "The public demo needs DOCUMENT_IP_HMAC_SECRET before voice calls can be enabled.",
   sample_unavailable: "The demo documents are not ready in shared storage. Seed the logistics sample PDFs, then try again.",
+  sample_store_unavailable: "Logistics demo storage is not configured. Configure shared Supabase storage to enable demo conversations.",
   document_not_found: "This document is no longer available. Refresh the library and try again.",
   library_full: "The library is full. Delete a document before adding another.",
   upload_missing: "The uploaded file is not available yet. Choose the PDF again to retry.",
@@ -60,6 +61,8 @@ const state = {
   known: new Set(),
   supabase: null,
   configuration: null,
+  sampleAvailable: false,
+  sampleErrorCode: "sample_store_unavailable",
   library: null,
   uploadOpen: false,
   signingOut: false,
@@ -146,7 +149,9 @@ function setSource(source) {
   $("options").hidden = false;
   $("logout").hidden = source !== "library" || !state.supabase;
   $("optionsIntro").textContent = source === "sample"
-    ? "Three logistics PDFs are ready. Choose a language and mode to try the voice agent."
+    ? state.sampleAvailable
+      ? "Three logistics PDFs are ready. Choose a language and mode to try the voice agent."
+      : "The demo questions are ready, but its source PDFs are unavailable. Configure shared storage and seed the logistics sample PDFs."
     : "Choose the documents your agent can use, then configure the next conversation.";
   status("status", "");
   updateCallButton();
@@ -177,7 +182,13 @@ $("backToAgents").onclick = () => {
 $("sampleBtn").onclick = () => busy($("sampleBtn"), async () => {
   status("status", "Loading the demo…");
   try {
-    const { questions } = await request("/api/sample");
+    const {
+      questions,
+      sample_available: sampleAvailable,
+      sample_error_code: sampleErrorCode,
+    } = await request("/api/sample");
+    state.sampleAvailable = Boolean(sampleAvailable);
+    state.sampleErrorCode = sampleErrorCode || null;
     await configuration();
     $("suggestions").replaceChildren(...(questions ?? []).map((question, index) => {
       const item = document.createElement("li");
@@ -382,13 +393,15 @@ function updateCallButton() {
   const selection = activeSelection();
   const sample = state.source === "sample";
   const callsEnabled = sample
-    ? state.configuration?.sample_calls_enabled
+    ? state.sampleAvailable && state.configuration?.sample_calls_enabled
     : state.configuration?.calls_enabled;
   const canCall = !!state.source && Boolean(callsEnabled) && (sample || selection.length > 0);
   $("callBtn").disabled = !!state.call || !canCall;
   $("mobileCall").disabled = !!state.call || !canCall;
   const errorCode = sample
-    ? state.configuration?.sample_calls_error_code
+    ? !state.sampleAvailable
+      ? state.sampleErrorCode
+      : state.configuration?.sample_calls_error_code
     : state.configuration?.calls_error_code;
   const showCallError = !callsEnabled && !(state.source === "library" && errorCode === "library_unavailable");
   status("callConfigStatus", showCallError
@@ -396,6 +409,8 @@ function updateCallButton() {
     : "", showCallError);
   $("callHint").textContent = !state.source
     ? "CHOOSE AN AGENT TO CONNECT"
+    : sample && !state.sampleAvailable
+      ? "SAMPLE SOURCES UNAVAILABLE"
     : !callsEnabled
       ? "VOICE CALLING UNAVAILABLE"
       : sample
@@ -404,7 +419,7 @@ function updateCallButton() {
           ? "SELECT AT LEAST ONE DOCUMENT"
           : `${selection.length} DOCUMENT${selection.length === 1 ? "" : "S"} IN CONVERSATION`;
   $("mobileCallLabel").textContent = state.source === "sample"
-    ? "DEMO · 3 SOURCES"
+    ? state.sampleAvailable ? "DEMO · 3 SOURCES" : "DEMO · SOURCES NOT READY"
     : `${selection.length} DOCUMENT${selection.length === 1 ? "" : "S"} SELECTED`;
   const showMobile = !!state.source && !state.call;
   $("mobileCallBar").hidden = !showMobile;

@@ -41,6 +41,7 @@ async def test_upload_to_claim_search_and_delete(tmp_path: Path) -> None:
             assert config["sample_calls_enabled"] is True
             samples = await client.get("/api/sample")
             assert samples.status_code == 200 and len(samples.json()["documents"]) == 3
+            assert samples.json()["sample_available"] is True
 
             pdf = (EXAMPLES / "devoluciones.pdf").read_bytes()
             doc_id = str(uuid4())
