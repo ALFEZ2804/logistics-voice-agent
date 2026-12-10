@@ -5,7 +5,7 @@
 - Git remote `ALFEZ2804/livekit-ops-agent` redirects to the canonical `ALFEZ2804/logistics-voice-agent`; `origin/main` is `0ded5f5`, matching production. Recovery branch: `codex/recovery-20261211` from `2e88f88`. A diff checkpoint is saved in ignored `work/recovery-baseline.patch`.
 - Current Vercel project `rag-voice-agent` (`prj_qMOVU71mHn1Fja8hX5JqZCBZeWsN`) serves `logistics-voice-agent.vercel.app`, latest deployment `dpl_GoF6j3gTH9rnkDY6dygEZDbEx27V`. Its production environment-variable list is empty.
 - Deployment timeline: the initial production deployment served `3e0f52d`; later production deploys served `6accc4b` (PR #2) and `0ded5f5` (PR #3). All are code changes; none can supply the missing production environment. No first bad application commit for the core outage is established.
-- Connected Supabase account lists only `affiliate-program` and inactive `karumi-oficial`; no identified document-platform database. Do not write to either without evidence that it is the correct project.
+- At baseline, the connected Supabase account listed only `affiliate-program` and inactive `karumi-oficial`; neither was an identified document-platform database.
 - `rag-voice-agent.vercel.app` domain lookup returned 403 from Vercel; ownership unresolved.
 - Local settings resolve LiveKit URL/key/secret and all voice provider fields, but no complete Supabase credentials. Local mode uses SQLite.
 
@@ -22,7 +22,8 @@
 - Quality gates after changes: 98 offline tests passed, 7 skipped; ruff, mypy (41 files), JavaScript syntax and `git diff --check` passed. Desktop UI was observed in the browser in normal and unavailable states; a requested 390 px viewport override did not take effect in the in-app browser, so mobile remains unverified.
 
 ## Production blockers
-- `rag-voice-agent` Vercel project has **zero environment variables**. The connected Supabase account has no identified document project. No safe target for migrations, seeding or workers is established. Calls and uploads remain disabled in production.
+- Alberto authorized a new Supabase project in `ALFEZ2804's Org` (`lwdczodbrovsvaatkesr`) and `eu-west-1` after the cost quote returned $0/month. Project `rag-voice-agent` (`lnczdocrckxdvouujbzi`) is `ACTIVE_HEALTHY`. All six repository migrations were applied; their remote history was aligned to the repository timestamps. Six public tables have RLS enabled, the `voice-documents` bucket is private and PDF-only, and Supabase security/performance/health checks returned no warnings. No sample documents or users are present yet.
+- Vercel Production now has the Supabase URL, publishable key, `DOCUMENT_LOCAL_MODE=false`, and both feature flags set to false. These changes have **not** been redeployed and do not supply the missing server secret, LiveKit credentials or HMAC secret. The Supabase connector does not expose a server secret; the Dashboard requires Alberto to sign in. Ingestion also lacks a configured OpenAI key and a confirmed host. Calls and uploads remain disabled in production.
 - Vercel domain lookup and same-team CLI fallback both returned 403 for `rag-voice-agent.vercel.app`; do not reassign it without ownership evidence.
 - Auto-review rejected `vercel_web_fetch_vercel_url` because it may create a temporary authenticated share link. Actual public production API response was not retrieved through that tool.
 - Auto-review initially rejected the prepared Git commit because it did not treat the pasted request as explicit authorization under `AGENTS.md`; Alberto subsequently authorized commit, push and draft PR directly. He declined a second provider voice test, which remains pending.
@@ -48,5 +49,6 @@
 | Desktop/mobile | PASS desktop; NOT TESTED mobile | NOT TESTED |
 
 ## Next
-- Finish quality gates and responsive visual checks. Decide how to publish the recovery branch without merging while production prerequisites remain absent.
-- Obtain access to the correct Supabase project and ingestion/voice hosting, and clarify ownership of the desired Vercel hostname. Then configure, seed and verify production end to end.
+- Draft PR #4 is open from `codex/recovery-20261211` at `03973e6`; GitHub Tests passed and its Vercel preview is `READY`. It is not merged and production still serves `0ded5f5`.
+- Alberto must sign in to the Supabase Dashboard so the server secret and Auth registration settings can be configured without sending credentials through chat. Then configure the remaining secrets in the appropriate hosts, seed the three sample PDFs, deploy ingesta and voz, redeploy web, and verify the actual production URL end to end. Resolve ownership of the desired Vercel hostname separately.
+- A second provider voice call and mobile visual check remain pending.
