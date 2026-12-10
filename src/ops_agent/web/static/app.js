@@ -1,5 +1,4 @@
 const $ = (id) => document.getElementById(id);
-const MAX_PDF = 10 * 1024 * 1024;
 const MAX_UPLOADS = 2;
 const TOPIC = "documents.citations.v1";
 const SAMPLE_KEYS = ["entregas.pdf", "incidencias.pdf", "devoluciones.pdf"];
@@ -55,6 +54,7 @@ async function request(path, { method = "GET", json, body, signal, library, head
     const message = data.error?.message ?? "No se pudo completar la operación.";
     throw Object.assign(new Error(wait ? `${message} Vuelve a intentarlo en ${wait} segundos.` : message), {
       httpStatus: response.status,
+      code: data.error?.code,
     });
   }
   return data;
@@ -123,6 +123,12 @@ async function configuration() {
 async function openLibrary() {
   if (state.signingOut) return;
   const config = await configuration();
+  const limits = config.upload_limits;
+  if (limits) {
+    const mib = Math.round(limits.max_pdf_bytes / (1024 * 1024));
+    $("pdfHelp").textContent = `O haz clic para elegirlos. PDF con texto seleccionable, sin contraseña: máximo ${mib} MiB, ${limits.max_pdf_pages} páginas, ${limits.max_extracted_chars.toLocaleString("es-ES")} caracteres y ${limits.max_document_chunks} fragmentos. Sin OCR.`;
+    $("pdfLimitLabel").textContent = `PDF · MÁX. ${mib} MiB`;
+  }
   if (config.supabase_url && config.supabase_publishable_key && !state.supabase) {
     const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm");
     state.supabase = createClient(config.supabase_url, config.supabase_publishable_key, {
@@ -246,12 +252,18 @@ const pending = (document) => ["queued", "processing"].includes(document.status)
 const hasPendingDocuments = () => state.documents.some(pending) ||
   [...state.uploads.values()].some((item) => item.status === "processing");
 const ingestionErrors = {
-  invalid_pdf: "El archivo no se pudo leer.",
-  no_text: "El PDF no contiene texto seleccionable.",
-  encrypted_pdf: "El PDF está cifrado.",
-  document_too_large: "El PDF supera los límites de extracción.",
-  ingestion_unavailable: "Fallo temporal. Reintenta el procesamiento desde la biblioteca.",
+  invalid_pdf: "El PDF está dañado o tiene un formato no válido. Exporta una copia nueva y vuelve a subirla.",
+  no_text: "El PDF no contiene texto seleccionable. Aplica OCR o sube una versión con texto.",
+  encrypted_pdf: "El PDF está protegido. Quita la contraseña antes de subirlo.",
+  document_too_large: "El PDF supera los 10 MiB. Reduce su tamaño antes de subirlo.",
+  page_limit: "El PDF supera el límite de páginas. Divídelo en archivos más pequeños.",
+  text_limit: "El texto extraído supera el límite. Divídelo en archivos más pequeños.",
+  chunk_limit: "El texto produce demasiados fragmentos. Divídelo en archivos más pequeños.",
+  processing_timeout: "El procesamiento tardó demasiado. Reintenta desde la biblioteca; si se repite, simplifica el PDF.",
+  provider_unavailable: "El servicio de procesamiento no está disponible. Reintenta desde la biblioteca más tarde.",
+  ingestion_unavailable: "Fallo temporal de procesamiento. Reintenta desde la biblioteca.",
 };
+const retryableIngestion = new Set(["ingestion_unavailable", "processing_timeout", "provider_unavailable"]);
 const ready = (document) => document.status === "ready" &&
   (!document.expires_at || Date.parse(document.expires_at) > Date.now());
 const activeSelection = () => state.documents.filter((document) => ready(document) &&
@@ -474,7 +486,7 @@ function renderDocuments() {
       actions.append(actionButton("Ver PDF", () => openDocument(record.id, 1, "libraryStatus")));
     }
     if (state.supabase && !transferring && (record.status === "awaiting_upload" ||
-        record.error_code === "ingestion_unavailable")) {
+        retryableIngestion.has(record.error_code))) {
       const command = record.status === "awaiting_upload" ? "complete" : "retry";
       actions.append(actionButton(command === "complete" ? "Comprobar" : "Reintentar", async () => {
         try {
@@ -677,7 +689,18 @@ async function uploadFile(item, library) {
       if (state.library !== library) return;
       if (error && ![String(error.statusCode), error.code, error.error]
         .some((code) => ["409", "Duplicate", "ResourceAlreadyExists"].includes(code))) {
-        throw new Error("No se pudo transferir el PDF.");
+        const code = error.code ?? error.error;
+        if (code === "EntityTooLarge" || String(error.statusCode) === "413") {
+          throw Object.assign(new Error("Supera el tamaño permitido. Reduce el PDF."), {
+            code: "storage_too_large", httpStatus: 413,
+          });
+        }
+        if (String(code).includes("storage_size_quota") || String(error.statusCode) === "402") {
+          throw Object.assign(new Error("La cuota de almacenamiento está agotada. Libera espacio o consulta el plan."), {
+            code: "storage_quota",
+          });
+        }
+        throw new Error("No se pudo transferir el PDF. Reintenta más tarde.");
       }
       result = await request(`/api/documents/${id}/complete`, { method: "POST", library });
     } else if (upload) {
@@ -693,8 +716,15 @@ async function uploadFile(item, library) {
   } catch (error) {
     if (state.library !== library) return;
     item.status = "error";
-    item.message = error.name === "TimeoutError" ? "La subida tardó demasiado." : error.message;
-    item.retryable = error.httpStatus !== 422;
+    item.message = error.httpStatus === 413
+      ? "Supera el tamaño permitido. Reduce el PDF antes de subirlo."
+      : error.code === "library_full"
+        ? "La biblioteca está llena. Elimina un PDF antes de subir otro."
+        : error.code === "storage_quota"
+          ? error.message
+        : error.name === "TimeoutError" ? "La subida tardó demasiado. Reintenta." : error.message;
+    item.retryable = ![413, 422].includes(error.httpStatus) &&
+      !["library_full", "storage_quota"].includes(error.code);
     if (!item.retryable) item.file = null;
   }
   renderUploads();
@@ -710,16 +740,17 @@ function enqueueFiles(files) {
 
 async function uploadFiles(files, library) {
   const duplicates = [];
+  const maxPdf = state.configuration.upload_limits.max_pdf_bytes;
   for (const file of files) {
     if (state.library !== library) return;
-    if (!/\.pdf$/i.test(file.name) || !file.size || file.size > MAX_PDF) {
+    if (!/\.pdf$/i.test(file.name) || !file.size || file.size > maxPdf) {
       state.uploads.set(Symbol(), {
         name: file.name || "Archivo",
         status: "error",
         message: !file.size
           ? "El archivo está vacío."
-          : file.size > MAX_PDF
-            ? "Supera los 10 MiB."
+          : file.size > maxPdf
+            ? `Supera los ${Math.round(maxPdf / (1024 * 1024))} MiB. Reduce el PDF antes de subirlo.`
             : "No es un PDF.",
       });
       renderUploads();

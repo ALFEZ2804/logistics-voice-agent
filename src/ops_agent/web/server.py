@@ -28,7 +28,13 @@ from ..config import DocumentSettings
 from ..library_store import SupabaseLibrary
 from ..local_document_store import LOCAL_OWNER, LocalDocumentStore
 from ..models import CallRequest, CallSource, DocumentError, DocumentReservation
-from ..pdf_extract import MAX_PDF_BYTES, IngestionFailureError
+from ..pdf_extract import (
+    MAX_EXTRACTED_CHARS,
+    MAX_PDF_BYTES,
+    MAX_PDF_PAGES,
+    IngestionFailureError,
+)
+from ..rag.documents import MAX_DOCUMENT_CHUNKS
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_JSON = 8 * 1024
@@ -156,6 +162,12 @@ async def config(request: Request, settings: Config) -> JSONResponse:
             "supabase_publishable_key": None if local else settings.supabase_publishable_key,
             "uploads_enabled": settings.document_uploads_enabled
             and (local or not settings.document_local_mode),
+            "upload_limits": {
+                "max_pdf_bytes": MAX_PDF_BYTES,
+                "max_pdf_pages": MAX_PDF_PAGES,
+                "max_extracted_chars": MAX_EXTRACTED_CHARS,
+                "max_document_chunks": MAX_DOCUMENT_CHUNKS,
+            },
         }
     )
 
@@ -187,7 +199,11 @@ async def upload_document(
         result = await store.upload(LOCAL_OWNER, doc_id, pdf)
     except IngestionFailureError as exc:
         raise DocumentError(
-            exc.code, str(exc), 503 if exc.code == "ingestion_unavailable" else 422
+            exc.code,
+            str(exc),
+            503
+            if exc.code in ("ingestion_unavailable", "processing_timeout", "provider_unavailable")
+            else 422,
         ) from exc
     return _response(result, 201)
 

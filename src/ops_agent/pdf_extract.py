@@ -40,7 +40,7 @@ def extract_pdf(payload: bytes) -> ExtractedDocument:
         if reader.is_encrypted:
             raise IngestionFailureError("encrypted_pdf", "Los PDF cifrados no están admitidos.")
         if len(reader.pages) > MAX_PDF_PAGES:
-            raise IngestionFailureError("document_too_large", "El PDF supera el máximo de páginas.")
+            raise IngestionFailureError("page_limit", "El PDF supera las 60 páginas.")
         pages: list[DocumentPage] = []
         total = 0
         for number, page in enumerate(reader.pages, start=1):
@@ -48,12 +48,18 @@ def extract_pdf(payload: bytes) -> ExtractedDocument:
             total += len(text)
             if total > MAX_EXTRACTED_CHARS:
                 raise IngestionFailureError(
-                    "document_too_large", "El texto extraído es demasiado largo."
+                    "text_limit", "El texto extraído supera los 160 000 caracteres."
                 )
             pages.append(DocumentPage(page=number, text=text))
         if not any(page.text.strip() for page in pages):
             raise IngestionFailureError("no_text", "El PDF no contiene texto seleccionable.")
-        if not chunk_document(pages):
+        try:
+            chunks = chunk_document(pages)
+        except ValueError as exc:
+            raise IngestionFailureError(
+                "chunk_limit", "El PDF produce más de 512 fragmentos de texto."
+            ) from exc
+        if not chunks:
             raise IngestionFailureError("no_text", "El PDF no contiene texto seleccionable.")
         return ExtractedDocument(pages)
     except (
@@ -82,7 +88,7 @@ async def extract_in_subprocess(pdf: bytes) -> ExtractedDocument:
         output, _ = await asyncio.wait_for(process.communicate(pdf), timeout=20)
     except TimeoutError as exc:
         raise IngestionFailureError(
-            "ingestion_unavailable", "La extracción del PDF ha superado el tiempo disponible."
+            "processing_timeout", "La extracción del PDF ha superado el tiempo disponible."
         ) from exc
     finally:
         if process.returncode is None:

@@ -50,6 +50,17 @@ async def test_old_document_body_is_rejected(client: httpx.AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_upload_limits_are_served_from_backend(client: httpx.AsyncClient) -> None:
+    limits = (await client.get("/api/config")).json()["upload_limits"]
+    assert limits == {
+        "max_pdf_bytes": 10 * 1024 * 1024,
+        "max_pdf_pages": 60,
+        "max_extracted_chars": 160_000,
+        "max_document_chunks": 512,
+    }
+
+
+@pytest.mark.asyncio
 async def test_new_call_contract_validates_before_infrastructure(client: httpx.AsyncClient) -> None:
     response = await client.post(
         "/api/calls",
