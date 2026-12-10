@@ -1,5 +1,12 @@
 # Rendimiento de voz: estado (2026-12-10)
 
+## Auditoría arquitectónica
+
+- Rama `feature-pdf-voice-demo`; checkpoint recuperable `b084566`. Decisión y plan en `ARCHITECTURE_AUDIT.md`: **REFACTOR**, conservar LiveKit y servicios documentales.
+- Runtime: web local en 18010 respondió 200 en raíz/config/sample; reserva de llamada ficticia 201. Worker LiveKit Agents 1.6.8 se registró como `ops-documents-local`. Sin participante ni WAV: no hay medidas de audio. 8010 dejó de ser bloqueo al usar 18010 y mismo dispatch en ambos procesos.
+- Revisión fría: las frases `ask` pueden oírse sin cita si el turno se interrumpe antes del evento final; un fallo de publicación tampoco llega a la UI. Son defectos demostrados, prioritarios antes de declarar grounding/citas fiables.
+- Próximo paso: audio real auriculares/altavoces con interrupción y frase larga; correlacionar eventos de VAD/TTS/WebRTC. Después ligar citas a cada frase y medir rutas JSON completas antes de cambiar VAD o reconstruir el núcleo.
+
 ## Segunda iteración: referencia correcta y streaming
 
 - Referencia correcta: [interactive-voice-demo-agent](https://github.com/ALFEZ2804/interactive-voice-demo-agent), no Karumi ni demo-pilot. Usa Node/browser, Deepgram opcional, ElevenLabs MP3 en streaming, frases breves y barge-in con filtro de eco y confirmación de transcripción. No usa LiveKit; no trasladar su lógica de transporte literalmente.
@@ -19,7 +26,7 @@
 ## Hallazgos
 
 - Ruta: navegador `app.js` → LiveKit → `agent.py` → `document_job.py` → `DocumentVoiceAgent.llm_node` → recuperador local/Supabase → Anthropic → validación de JSON/citas → ElevenLabs → pista remota.
-- En llamadas documentales, `llm_node` acumula el JSON completo y lo valida antes del primer `yield` al TTS. La recuperación y toda la generación quedan en serie antes del audio. Es una causa estructural confirmada de latencia adicional; impacto en milisegundos pendiente de medir.
+- Antes del streaming, todas las llamadas documentales acumulaban JSON completo antes del TTS. Ahora solo `ask` emite frases progresivas; tutor/examen/resumen y detalles recientes conservan la barrera. Impacto en milisegundos pendiente de medir.
 - La ruta Supabase puede hacer embedding remoto (límite 5 s) antes de consultar la base. La ruta local reconstruye BM25 por consulta. No hay evidencia aún de cuál domina.
 - Los cortes audibles siguen sin causa demostrada. Hipótesis: interrupción VAD, proveedor TTS, jitter/WebRTC o reproducción local. No atribuirlos a RAG sin traza de audio.
 - El script `scripts/check_live_voice.py` ya mide fin de voz del usuario → primera muestra audible y exige cita de página 2, pero no mide continuidad ni p95.
