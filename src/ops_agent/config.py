@@ -7,13 +7,28 @@ Así, la web puede arrancar con solo credenciales LiveKit.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .models import Language
 
 # Default de latencia baja (verificado activo: 200K ctx, el Claude más rápido). Se puede
 # sobreescribir con CLAUDE_MODEL (p. ej. claude-sonnet-5) sin tocar código.
 DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5"
 DEFAULT_LIVEKIT_AGENT_NAME = "assistant-22db"
+# Álvaro, Cercano y claro, agente de voz (ElevenLabs Voice Library, es-peninsular).
+DEFAULT_ELEVENLABS_VOICE_ID_ES = "3xATW5paiEuC6JI5e3fg"
+DEFAULT_ELEVENLABS_MODEL_ES = "eleven_flash_v2_5"
+
+
+@dataclass(frozen=True)
+class VoiceProfile:
+    voice_id: str
+    model: str
+    stt_language: str
+    tts_language: str | None = None
 
 
 class LiveKitSettings(BaseSettings):
@@ -24,6 +39,7 @@ class LiveKitSettings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     livekit_url: str | None = None
@@ -72,11 +88,9 @@ class Settings(LiveKitSettings):
     # --- TTS: ElevenLabs -----------------------------------------------------------
     elevenlabs_api_key: SecretStr
     elevenlabs_voice_id: str
+    elevenlabs_voice_id_es: str = DEFAULT_ELEVENLABS_VOICE_ID_ES
     elevenlabs_model: str
-
-    # --- Supabase (opcional, reservado; no usado por el MVP) -----------------------
-    supabase_url: str | None = None
-    supabase_key: SecretStr | None = None
+    elevenlabs_model_es: str = DEFAULT_ELEVENLABS_MODEL_ES
 
     @field_validator("claude_model", mode="before")
     @classmethod
@@ -85,33 +99,54 @@ class Settings(LiveKitSettings):
             return DEFAULT_CLAUDE_MODEL
         return value
 
-    @field_validator("supabase_url", "supabase_key", mode="before")
+    @field_validator("elevenlabs_voice_id_es", mode="before")
     @classmethod
-    def _blank_supabase_to_none(cls, value: object) -> object:
+    def _spanish_voice_default_if_blank(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return DEFAULT_ELEVENLABS_VOICE_ID_ES
+        return value
+
+    @field_validator("elevenlabs_model_es", mode="before")
+    @classmethod
+    def _spanish_model_default_if_blank(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return DEFAULT_ELEVENLABS_MODEL_ES
+        return value
+
+    def voice_for(self, language: Language | None) -> VoiceProfile:
+        if language != Language.ES:
+            return VoiceProfile(self.elevenlabs_voice_id, self.elevenlabs_model, "en")
+        model = self.elevenlabs_model_es
+        explicit = "es" if model in ("eleven_flash_v2_5", "eleven_turbo_v2_5") else None
+        return VoiceProfile(self.elevenlabs_voice_id_es, model, "es", explicit)
+
+
+class DocumentSettings(LiveKitSettings):
+    """Configuración que puede cargar la web sin credenciales de voz."""
+
+    supabase_url: str | None = None
+    supabase_publishable_key: str | None = None
+    supabase_secret_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    document_calls_enabled: bool = False
+    document_uploads_enabled: bool = False
+    document_local_mode: bool = False
+    document_local_db: str = "work/documents.sqlite3"
+    document_ip_hmac_secret: SecretStr | None = None
+
+    @field_validator(
+        "supabase_url",
+        "supabase_publishable_key",
+        "supabase_secret_key",
+        "openai_api_key",
+        "document_ip_hmac_secret",
+        mode="before",
+    )
+    @classmethod
+    def _blank_document_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value
 
 
-class DemoSettings(LiveKitSettings):
-    """Configuración mínima de la API documental, separada del worker de voz."""
-
-    upstash_redis_rest_url: str | None = None
-    upstash_redis_rest_token: SecretStr | None = None
-    demo_redis_prefix: str = "voice-doc:v1:dev"
-
-    @field_validator("upstash_redis_rest_url", mode="before")
-    @classmethod
-    def _redis_url_is_https(cls, value: object) -> object:
-        if value is None or (isinstance(value, str) and not value.strip()):
-            return None
-        if not isinstance(value, str) or not value.startswith("https://"):
-            raise ValueError("UPSTASH_REDIS_REST_URL debe usar HTTPS")
-        return value.rstrip("/")
-
-    @field_validator("upstash_redis_rest_token", mode="before")
-    @classmethod
-    def _blank_redis_token_to_none(cls, value: object) -> object:
-        if isinstance(value, str) and not value.strip():
-            return None
-        return value
+__all__ = ["DocumentSettings", "LiveKitSettings", "Settings"]

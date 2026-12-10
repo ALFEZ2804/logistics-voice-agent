@@ -1,41 +1,19 @@
 # livekit-ops-agent
 
-## Qué es
+## Alcance vigente
 
-Agente de voz para una empresa de logística ficticia. Consulta envíos, responde sobre procedimientos mediante RAG local y ofrece una web para llamadas por navegador.
+Agente de voz documental genérico. La web ofrece un ejemplo de logística ficticia y una biblioteca privada por cuenta. El modo por defecto es consulta con citas, con tutor y examen como opciones. La consola histórica usa datos locales de logística.
 
-## Stack y comandos
+## Stack y estructura
 
-- Python 3.12 con `uv`, LiveKit Agents 1.6.8, Deepgram, Anthropic, ElevenLabs, FastAPI, Upstash Redis REST y BM25L.
-- `uv run --no-sync ruff check --no-cache .`, `uv run --no-sync mypy` y las pruebas offline pasan el 9 de diciembre de 2026.
-- El arranque local y los tests están en `README.md`. Los servicios web y worker se despliegan por separado según `DEPLOY.md`.
+Python 3.12, `uv`, LiveKit Agents 1.6.8, FastAPI, Supabase REST/Auth/Storage, PostgreSQL con `pgvector`, `httpx`, BM25L y `pypdf`. El modo local usa SQLite. `agent.py` arranca voz y `document_job.py` vincula la llamada al participante. `document_queries.py` interpreta referencias al catálogo y `document_voice_agent.py` valida turnos y citas. `library_store.py` encapsula Supabase, `ingestion.py` prepara el índice y `pdf_extract.py` extrae el texto en un proceso aislado. `web/` sirve API y estáticos, `supabase/migrations/` versiona SQL y `data/sample-logistics/` contiene fuentes ficticias.
 
-## Estructura
+## Comandos
 
-- `src/ops_agent/agent.py` arranca el worker de voz.
-- `src/ops_agent/document_store.py` contiene el almacén Redis efímero y sus operaciones atómicas.
-- `src/ops_agent/rag/documents.py` valida y fragmenta el texto extraído por página.
-- `src/ops_agent/web/` contiene la API documental y la interfaz web.
-- `src/ops_agent/rag/` y `data/docs/` contienen recuperación y corpus.
-- `tests/` contiene pruebas unitarias y evaluaciones.
-- `SPEC.md` define el alcance.
+Usa PowerShell y los comandos de `README.md`. El modo local corre en dos terminales, web y voz, con igual ruta SQLite y nombre de dispatch. El modo Supabase añade el proceso de ingesta, requiere Docker en desarrollo y usa cuentas invitadas. Para verificar ambos recorridos, prueba el ejemplo público y luego sube un PDF ficticio, comprueba `ready` y verifica que una cita abre la página de ese PDF. La suite offline excluye las evals de Anthropic tal como indica el README.
 
-## Forma de trabajar
+## Permisos y gotchas
 
-- Planifica cambios de varios archivos antes de editar.
-- Consulta las skills `reading-livekit-docs` y `python-clean-async` cuando cambies el agente o su código Python. Verifica las API de LiveKit contra la versión instalada.
-- Comprueba si ya existe una utilidad o dependencia adecuada antes de añadir otra.
-- Revisa los cambios con `cold-reviewer` cuando aporte una revisión independiente. Usa `fresh-eyes-review` si falla un comportamiento esperado.
-- Contrasta los comandos y la arquitectura de `README.md`, `DEPLOY.md` y `CLAUDE.md` con el código antes de actualizar la documentación. Mantén `CLAUDE.md` compatible sin duplicar decisiones.
-- Revisa el diff preparado y pide confirmación antes de `git commit` o `git push`.
+Supabase es la persistencia documental; el bucket es privado, el registro público está desactivado y las filas privadas se autorizan por `owner_id`. Los documentos privados caducan a los 30 días. `DOCUMENT_CALLS_ENABLED` y `DOCUMENT_UPLOADS_ENABLED` son false por defecto. No leer ni modificar `.env`; usar `.env.example`. No hacer commit o push sin confirmación. Verificar la URL real tras desplegar.
 
-## Gotchas
-
-- El árbol de trabajo contiene cambios locales en la web, el despliegue y el agente. Consérvalos y comprueba su estado antes de editar.
-- En Windows, usa PowerShell para `uv`; Git Bash puede no encontrarlo.
-- El worker de voz y la web son procesos separados.
-- El runtime usa BM25L para evitar carga de embeddings durante el audio; los chunks documentales conservan página.
-- La web solo expone `POST /api/documents` y `POST /api/calls`; los endpoints históricos de token/callback están cerrados.
-- La API requiere Redis configurado y `{DEMO_REDIS_PREFIX}:control:enabled = 1`; el modo `console` histórico no depende de Redis.
-- Las evaluaciones pueden llamar al LLM real si hay credenciales disponibles. Verifica su alcance antes de ejecutarlas.
-- Nunca leas ni modifiques `.env` con valores reales. Usa `.env.example` para nombres de variables.
+Antes de cambios Python/LiveKit leer `python-clean-async` y `reading-livekit-docs`; si la documentación remota no responde, manda la API instalada. Antes de cerrar, ejecutar ruff, mypy, pruebas offline, `git diff --check`, revisión fría y coherence review.

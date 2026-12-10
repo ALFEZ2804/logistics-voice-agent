@@ -1,0 +1,16 @@
+# Configuración mínima para el entorno local. Supabase CLI rellena los valores
+# restantes al ejecutar ``supabase init``/``supabase start``.
+project_id = "livekit-ops-agent"
+
+[api]
+enabled = true
+
+[db]
+major_version = 15
+
+[storage]
+enabled = true
+
+[auth]
+enabled = true
+enable_signup = false

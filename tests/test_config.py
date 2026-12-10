@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from ops_agent.config import DEFAULT_CLAUDE_MODEL, LiveKitSettings, Settings
 from ops_agent.logging import redact_event
+from ops_agent.models import Language
 
 # Todas las variables que la config lee; se borran antes de cada test para aislar del
 # entorno real de la máquina y del `.env` del proyecto.
@@ -24,6 +25,8 @@ _ALL_VARS = (
     "CLAUDE_MODEL",
     "ELEVENLABS_API_KEY",
     "ELEVENLABS_VOICE_ID",
+    "ELEVENLABS_VOICE_ID_ES",
+    "ELEVENLABS_MODEL_ES",
     "ELEVENLABS_MODEL",
     "LIVEKIT_URL",
     "LIVEKIT_API_KEY",
@@ -173,6 +176,19 @@ def test_livekit_ready_when_all_present(clean_env: None, monkeypatch: pytest.Mon
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
     assert settings.livekit_ready is True
     assert settings.livekit_url == "wss://example.livekit.cloud"
+
+
+def test_document_voice_profile_keeps_english_and_uses_peninsular_spanish(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set(monkeypatch, _BASE_ENV)
+    cfg = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert cfg.voice_for(Language.EN).voice_id == _BASE_ENV["ELEVENLABS_VOICE_ID"]
+    assert cfg.voice_for(None) == cfg.voice_for(Language.EN)
+    es = cfg.voice_for(Language.ES)
+    assert (es.voice_id, es.model, es.stt_language, es.tts_language) == (
+        "3xATW5paiEuC6JI5e3fg", "eleven_flash_v2_5", "es", "es",
+    )
 
 
 def test_blank_livekit_values_degrade(clean_env: None, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5,6 +5,9 @@
 
 .venv/
 work/
+data/local-demo.sqlite3*
+HANDOFF.md
+PLAN_TUTOR_VOZ.md
 __pycache__/
 *.py[cod]
 

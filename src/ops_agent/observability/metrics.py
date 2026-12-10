@@ -80,8 +80,11 @@ class MetricsReporter:
         ctx.add_shutdown_callback(reporter.log_summary)
     """
 
-    def __init__(self, logger: structlog.stdlib.BoundLogger | None = None) -> None:
+    def __init__(
+        self, logger: structlog.stdlib.BoundLogger | None = None, *, include_content: bool = True
+    ) -> None:
         self._log = logger or get_logger("ops_agent.metrics")
+        self._include_content = include_content
         self._session: AgentSession[Any] | None = None
         self._open: _Turn | None = None
         self._turn_seq = 0
@@ -134,7 +137,7 @@ class MetricsReporter:
             self._flush()
             self._open = _Turn(
                 turn_id=self._next_turn_id(),
-                user_transcript=item.text_content,
+                user_transcript=item.text_content if self._include_content else None,
                 stt_ms=_ms(item.metrics.get("transcription_delay")),
                 eou_delay_ms=_ms(item.metrics.get("end_of_turn_delay")),
             )
@@ -148,7 +151,8 @@ class MetricsReporter:
                 turn.llm_ttft_ms = _ms(item.metrics.get("llm_node_ttft"))
             if turn.tts_ttfb_ms is None:
                 turn.tts_ttfb_ms = _ms(item.metrics.get("tts_node_ttfb"))
-            turn.response = item.text_content
+            if self._include_content:
+                turn.response = item.text_content
 
     def _on_tools_executed(self, ev: FunctionToolsExecutedEvent) -> None:
         if self._open is not None:

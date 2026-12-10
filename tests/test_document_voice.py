@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from uuid import uuid4
+
+import pytest
+from livekit.agents import Agent, ConversationItemAddedEvent, ModelSettings, llm
+
+from ops_agent.document_voice_agent import DocumentVoiceAgent, validated_answer
+from ops_agent.models import CallClaim, EvidenceChunk, Language, StudyMode
+
+
+def _chunk() -> EvidenceChunk:
+    return EvidenceChunk(
+        id="E1",
+        document_id=uuid4(),
+        title="Gastos",
+        page=1,
+        text="El reembolso se solicita en diez días.",
+    )
+
+
+def test_unknown_or_freeform_citation_is_rejected() -> None:
+    evidence = [_chunk()]
+    assert validated_answer('{"answer":"Diez días.","citation_ids":["E9"]}', evidence) is None
+    assert validated_answer('{"answer":"Página 8","citation_ids":["E1"]}', evidence) is None
+    assert validated_answer('{"answer":"Treinta días.","citation_ids":["E1"]}', evidence) is None
+    assert validated_answer('{"answer":"Diez días.","citation_ids":["E1"]}', evidence)
+    fenced = '```json\n{"answer":"Diez días.","citation_ids":["E1"]}\n```'
+    assert validated_answer(fenced, evidence)
+    assert validated_answer("Texto adicional " + fenced, evidence) is None
+
+
+def test_qualified_deadline_requires_matching_cited_unit() -> None:
+    evidence = [_chunk().model_copy(update={"text": "El plazo es de 15 días naturales."})]
+    assert validated_answer(
+        '{"answer":"El plazo es de 15 días naturales.","citation_ids":["E1"]}', evidence
+    )
+    assert validated_answer(
+        '{"answer":"El plazo es de 15 días hábiles.","citation_ids":["E1"]}', evidence
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_completed_turn_speaks_validated_answer_and_publishes_citation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence = _chunk()
+    payloads: list[str] = []
+
+    async def retrieve(question: str) -> list[EvidenceChunk]:
+        assert question == "¿Plazo para el reembolso?"
+        return [evidence]
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        assert not tools
+        yield '{"answer":"Tienes diez días.","citation_ids":["E1"]}\n'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES), retrieve, send
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="¿Plazo para el reembolso?")
+    output = [text async for text in agent.llm_node(context, [], ModelSettings())]
+    assert output == ["Tienes diez días. "]
+    assert payloads == []
+    item = llm.ChatMessage(role="assistant", content=[*output])
+    agent.on_conversation_item(ConversationItemAddedEvent(item=item))
+    # Give the text publication task one scheduling turn.
+    import asyncio
+
+    await asyncio.sleep(0)
+    assert len(payloads) == 1 and str(evidence.document_id) in payloads[0]
+
+
+@pytest.mark.asyncio
+async def test_answer_streams_before_model_finishes(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    next_sentence = asyncio.Event()
+
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        yield '{"answer":"Tienes diez días.","citation_ids":["E1"]}\n'
+        await next_sentence.wait()
+        yield '{"answer":"Guarda el recibo.","citation_ids":["E1"]}\n'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+
+    async def retrieve(_question: str) -> list[EvidenceChunk]:
+        return [_chunk()]
+
+    async def send(_payload: str) -> None:
+        return None
+
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES), retrieve, send
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="¿Plazo para el reembolso?")
+    stream = agent.llm_node(context, [], ModelSettings())
+    assert await asyncio.wait_for(anext(stream), 1) == "Tienes diez días. "
+    next_sentence.set()
+    assert await asyncio.wait_for(anext(stream), 1) == "Guarda el recibo. "
+    assert [item async for item in stream] == []
+
+
+@pytest.mark.asyncio
+async def test_invalid_later_sentence_marks_partial(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        line = '{"answer":"Tienes diez días.","citation_ids":["E1"]}\n'
+        yield line + line
+        yield '{"answer":"Treinta días.","citation_ids":["E1"]}\n'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+
+    async def retrieve(_question: str) -> list[EvidenceChunk]:
+        return [_chunk()]
+
+    async def send(_payload: str) -> None:
+        return None
+
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES), retrieve, send
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="¿Plazo para el reembolso?")
+    output = [text async for text in agent.llm_node(context, [], ModelSettings())]
+    assert output == [
+        "Tienes diez días. ",
+        "No he podido completar la respuesta. Puedes pedirme que continúe.",
+    ]
+
+
+def _overview_chunks() -> list[EvidenceChunk]:
+    return [
+        EvidenceChunk(
+            id="E1",
+            document_id=uuid4(),
+            title="Devoluciones",
+            page=1,
+            text="Guía para gestionar devoluciones de pedidos y reembolsos.",
+        ),
+        EvidenceChunk(
+            id="E2",
+            document_id=uuid4(),
+            title="Gastos",
+            page=1,
+            text="Política para justificar los gastos de viaje.",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_overview_question_uses_all_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payloads: list[str] = []
+
+    async def retrieve(question: str) -> list[EvidenceChunk]:
+        raise AssertionError("La pregunta de conjunto no debe usar la búsqueda normal.")
+
+    async def overview() -> list[EvidenceChunk]:
+        return _overview_chunks()
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        assert not tools
+        yield '{"answer":"Uno trata de devoluciones y otro de gastos.",'
+        yield '"citation_ids":["E1","E2"]}'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        overview,
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="Dime de qué van los documentos que he subido")
+    output = [text async for text in agent.llm_node(context, [], ModelSettings())]
+    assert output == ["Uno trata de devoluciones y otro de gastos."]
+    agent.on_conversation_item(
+        ConversationItemAddedEvent(item=llm.ChatMessage(role="assistant", content=[*output]))
+    )
+    import asyncio
+
+    await asyncio.sleep(0)
+    assert len(payloads) == 1
+    assert "Devoluciones" in payloads[0] and "Gastos" in payloads[0]
+
+
+@pytest.mark.asyncio
+async def test_overview_falls_back_to_titles_when_generation_abstains(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def retrieve(question: str) -> list[EvidenceChunk]:
+        raise AssertionError("La pregunta de conjunto no debe usar la búsqueda normal.")
+
+    async def overview() -> list[EvidenceChunk]:
+        return _overview_chunks()
+
+    async def send(payload: str) -> None:
+        return None
+
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        yield '{"answer":"No tengo esa información.","citation_ids":[]}'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        overview,
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="Dime de qué van los documentos que he subido")
+    output = [text async for text in agent.llm_node(context, [], ModelSettings())]
+    assert len(output) == 1
+    assert "Devoluciones" in output[0] and "Gastos" in output[0]
+    assert "No tengo esa información" not in output[0]

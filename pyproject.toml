@@ -1,9 +1,9 @@
 [project]
 name = "livekit-ops-agent"
 version = "0.1.0"
-description = "Agente de voz de operaciones (logística ficticia) sobre LiveKit Agents: tool de envíos + RAG local, instrumentado y con evals."
+description = "Agente de voz documental con biblioteca privada y consola histórica de logística."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 authors = [{ name = "Alberto" }]
 
 dependencies = [
@@ -26,10 +26,12 @@ dependencies = [
     "httpx>=0.28",
     # Volcar el .env a os.environ en local: el worker de LiveKit lee LIVEKIT_* del entorno.
     "python-dotenv>=1.0",
+    "pypdf>=5.0,<7",
 ]
 
 [project.scripts]
 ops-agent = "ops_agent.agent:main"
+ops-agent-ingest = "ops_agent.ingestion:main"
 
 [dependency-groups]
 dev = [
@@ -74,7 +76,7 @@ files = ["src", "tests"]
 
 # Librerías externas sin stubs: no rompen el chequeo de NUESTRO código.
 [[tool.mypy.overrides]]
-module = ["livekit.*", "fastembed.*", "rank_bm25.*"]
+module = ["livekit.*", "fastembed.*", "rank_bm25.*", "pypdf.*"]
 ignore_missing_imports = true
 
 # --- Tests ----------------------------------------------------------------------

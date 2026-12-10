@@ -32,7 +32,7 @@ def _windows(text: str) -> list[str]:
         end = min(start + MAX_CHUNK_CHARS, len(text))
         if end < len(text):
             boundary = text.rfind(" ", start, end)
-            if boundary > start:
+            if boundary > start + CHUNK_OVERLAP:
                 end = boundary
         chunk = text[start:end].strip()
         if chunk:

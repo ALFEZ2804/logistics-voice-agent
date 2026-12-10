@@ -15,7 +15,6 @@ tools las leen vía `RunContext[AgentDeps]`.
 from __future__ import annotations
 
 import asyncio
-import json
 
 import httpx
 from dotenv import load_dotenv
@@ -27,19 +26,19 @@ from livekit.agents import (
     TurnHandlingOptions,
     WorkerOptions,
     cli,
-    room_io,
 )
+from livekit.agents.types import NOT_GIVEN
 from livekit.plugins import anthropic, deepgram, elevenlabs
 
-from .config import DemoSettings, LiveKitSettings, Settings
+from .config import DocumentSettings, LiveKitSettings, Settings
 from .deps import AgentDeps
-from .document_store import DocumentStoreError, RedisDocumentStore
 from .logging import configure_logging, get_logger
+from .models import Language
 from .observability import MetricsReporter
-from .prompts import DOCUMENT_GREETING_TEXT, DOCUMENT_SYSTEM_PROMPT, GREETING_TEXT, SYSTEM_PROMPT
+from .prompts import GREETING_TEXT, SYSTEM_PROMPT
 from .rag.index import Chunk, load_corpus
 from .rag.retriever import Bm25Retriever
-from .tools.agent_tools import end_call, lookup_shipment, search_docs, search_document
+from .tools.agent_tools import end_call, lookup_shipment, search_docs
 from .tools.shipments import JsonShipmentRepository
 
 # Timeout explícito de la llamada de generación al LLM (streaming): 10 s para conectar,
@@ -63,13 +62,6 @@ class OpsAgent(Agent):
             instructions=SYSTEM_PROMPT,
             tools=[lookup_shipment, search_docs, end_call],
         )
-
-
-class DocumentAgent(Agent):
-    """Agente aislado para un único índice documental efímero."""
-
-    def __init__(self) -> None:
-        super().__init__(instructions=DOCUMENT_SYSTEM_PROMPT, tools=[search_document])
 
 
 def _check_phase1_credentials(settings: Settings) -> None:
@@ -108,7 +100,11 @@ def _build_deps(settings: Settings, chunks: list[Chunk]) -> AgentDeps:
 
 
 def _build_session[TUserdata](
-    settings: Settings, userdata: TUserdata, *, document: bool = False
+    settings: Settings,
+    userdata: TUserdata,
+    *,
+    document: bool = False,
+    language: Language | None = None,
 ) -> AgentSession[TUserdata]:
     """Construye el AgentSession con los plugins directos y las claves explícitas.
 
@@ -117,24 +113,29 @@ def _build_session[TUserdata](
     El VAD nativo incluido por LiveKit controla turnos e interrupciones. Evita el plugin
     Silero basado en ONNX, cuya inferencia en CPU se retrasó varios segundos en Windows.
     Se mantiene la detección VAD-only para no añadir un turn detector semántico.
+
+    En llamadas documentales la voz se elige por idioma: una voz española para español y
+    la voz configurada para inglés. Así el modo español no suena a inglés leyendo español.
     """
+    voice = settings.voice_for(language if document else None)
     return AgentSession(
         userdata=userdata,
         stt=deepgram.STT(
             model="nova-3",
-            language="multi" if document else "en",
+            language=voice.stt_language,
             api_key=settings.deepgram_api_key.get_secret_value(),
         ),
         llm=anthropic.LLM(
             model=settings.claude_model,
             api_key=settings.anthropic_api_key.get_secret_value(),
-            caching="ephemeral",
-            max_tokens=256,
+            caching=NOT_GIVEN if document else "ephemeral",
+            max_tokens=480 if document else 256,
             timeout=_LLM_TIMEOUT,
         ),
         tts=elevenlabs.TTS(
-            voice_id=settings.elevenlabs_voice_id,
-            model=settings.elevenlabs_model,
+            voice_id=voice.voice_id,
+            model=voice.model,
+            language=voice.tts_language or NOT_GIVEN,
             api_key=settings.elevenlabs_api_key.get_secret_value(),
             apply_text_normalization="off",
         ),
@@ -142,69 +143,9 @@ def _build_session[TUserdata](
             turn_detection="vad",
             endpointing={"min_delay": 0.3},
             interruption={"mode": "vad"},
+            preemptive_generation={"enabled": not document},
         ),
     )
-
-
-async def _run_document_job(
-    ctx: JobContext, settings: Settings, demo_settings: DemoSettings
-) -> None:
-    """Consume el corpus de la sala y lo mantiene solo en la memoria del job."""
-    try:
-        metadata = json.loads(ctx.job.metadata or "{}")
-        if (
-            metadata.get("v") != 1
-            or metadata.get("mode") != "document"
-            or not ctx.room.name.startswith("web-doc-")
-        ):
-            ctx.shutdown(reason="invalid document job")
-            return
-        stored = await RedisDocumentStore(demo_settings).consume(ctx.room.name)
-    except (ValueError, TypeError, json.JSONDecodeError, DocumentStoreError):
-        ctx.shutdown(reason="document claim failed")
-        return
-    if stored is None:
-        ctx.shutdown(reason="document unavailable")
-        return
-    try:
-        retriever = Bm25Retriever(stored.chunks)
-    except RuntimeError:
-        ctx.shutdown(reason="document has no indexable terms")
-        return
-    session = _build_session(settings, retriever, document=True)
-    await ctx.connect()
-    await session.start(
-        DocumentAgent(),
-        room=ctx.room,
-        record=False,
-        room_options=room_io.RoomOptions(
-            text_input=False,
-            text_output=True,
-            close_on_disconnect=True,
-            delete_room_on_close=True,
-        ),
-    )
-    timeout_task = asyncio.create_task(_document_timeout(ctx, session))
-
-    async def cancel_timeout(_reason: str = "") -> None:
-        timeout_task.cancel()
-
-    ctx.add_shutdown_callback(cancel_timeout)
-    await session.say(DOCUMENT_GREETING_TEXT)
-
-
-async def _document_timeout[TUserdata](ctx: JobContext, session: AgentSession[TUserdata]) -> None:
-    await asyncio.sleep(240)
-    session.shutdown(drain=False)
-    try:
-        await asyncio.wait_for(ctx.delete_room(room_name=ctx.room.name), timeout=3.0)
-    except TimeoutError:
-        get_logger("ops_agent").warning("document_room_delete_timeout")
-    except Exception as exc:
-        get_logger("ops_agent").warning(
-            "document_room_delete_failed", error_type=type(exc).__name__
-        )
-    ctx.shutdown(reason="document call timeout")
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -212,11 +153,21 @@ async def entrypoint(ctx: JobContext) -> None:
     configure_logging()
     log = get_logger("ops_agent")
     job_metadata = getattr(getattr(ctx, "job", None), "metadata", "")
-    if job_metadata:
-        await _run_document_job(ctx, Settings(), DemoSettings())  # type: ignore[call-arg]
-        return
     settings = Settings()  # type: ignore[call-arg]  # BaseSettings carga los campos del entorno
     _check_phase1_credentials(settings)
+    if (
+        job_metadata
+        or ctx.room.name.startswith("web-doc-")
+        or ctx.room.name.startswith("web-docs-")
+    ):
+        from .document_job import run_document_job
+
+        configure_logging(json_logs=True)
+        await run_document_job(
+            ctx,
+            lambda language: _build_session(settings, None, document=True, language=language),
+        )
+        return
 
     chunks = load_corpus()
     deps = _build_deps(settings, chunks)
@@ -260,13 +211,14 @@ def main() -> None:
     # En local hay que volcar el .env al entorno; en producción las variables se configuran
     # en el entorno del proceso, así que load_dotenv() no necesita encontrar un fichero.
     load_dotenv()
-    agent_name = LiveKitSettings().livekit_agent_name
-    cli.run_app(
-        WorkerOptions(
-            entrypoint_fnc=entrypoint,
-            agent_name=agent_name,
-        )
-    )
+    settings = LiveKitSettings()
+    options = WorkerOptions(entrypoint_fnc=entrypoint, agent_name=settings.livekit_agent_name)
+    if DocumentSettings().document_local_mode:
+        # En `dev` el pool arranca con 0 procesos calientes: el primer job paga el arranque
+        # completo y en una máquina cargada supera el timeout del navegador. En producción
+        # el valor por defecto ya es 4.
+        options.num_idle_processes = 1
+    cli.run_app(options)
 
 
 if __name__ == "__main__":

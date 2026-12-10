@@ -1,0 +1,125 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R 10 0 R] /Count 4 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 368 >>
+stream
+BT
+/F1 12 Tf
+72 740 Td
+(Entregas) Tj
+0 -24 Td
+(Version 1.0 - 9 de diciembre de 2026) Tj
+0 -24 Td
+(Pagina 1) Tj
+0 -24 Td
+(Pagina 1: Rutas del Prado reparte paquetes entre las 09:00 y las 18:00. Trafico asigna ) Tj
+0 -24 Td
+(la ruta y la franja. El conductor registra cada intento. Atencion al cliente confirma ) Tj
+0 -24 Td
+(los cambios al destinatario.) Tj
+0 -24 Td
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 382 >>
+stream
+BT
+/F1 12 Tf
+72 740 Td
+(Entregas) Tj
+0 -24 Td
+(Version 1.0 - 9 de diciembre de 2026) Tj
+0 -24 Td
+(Pagina 2) Tj
+0 -24 Td
+(Pagina 2: Rutas del Prado realiza dos intentos de entrega. Si falla el primero, el ) Tj
+0 -24 Td
+(conductor registra el motivo y Atencion al cliente ofrece otra franja. Si falla el ) Tj
+0 -24 Td
+(segundo, devuelve el paquete al centro operativo.) Tj
+0 -24 Td
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 355 >>
+stream
+BT
+/F1 12 Tf
+72 740 Td
+(Entregas) Tj
+0 -24 Td
+(Version 1.0 - 9 de diciembre de 2026) Tj
+0 -24 Td
+(Pagina 3) Tj
+0 -24 Td
+(Pagina 3: La reprogramacion debe solicitarse con 24 horas de antelacion respecto a la ) Tj
+0 -24 Td
+(nueva franja. Trafico comprueba capacidad y Atencion al cliente confirma el nuevo ) Tj
+0 -24 Td
+(horario por escrito.) Tj
+0 -24 Td
+ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 11 0 R >>
+endobj
+11 0 obj
+<< /Length 365 >>
+stream
+BT
+/F1 12 Tf
+72 740 Td
+(Entregas) Tj
+0 -24 Td
+(Version 1.0 - 9 de diciembre de 2026) Tj
+0 -24 Td
+(Pagina 4) Tj
+0 -24 Td
+(Pagina 4: Ejemplo ficticio SHP-1042: el primer intento fallo por ausencia. Se registro ) Tj
+0 -24 Td
+(la ausencia y se confirmo una segunda entrega para el dia siguiente. El envio se ) Tj
+0 -24 Td
+(entrego en el segundo intento.) Tj
+0 -24 Td
+ET
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000134 00000 n 
+0000000204 00000 n 
+0000000330 00000 n 
+0000000749 00000 n 
+0000000875 00000 n 
+0000001308 00000 n 
+0000001434 00000 n 
+0000001840 00000 n 
+0000001968 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+2385
+%%EOF

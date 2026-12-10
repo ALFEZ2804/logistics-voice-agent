@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacidad · Conversa con tus documentos</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <h1>Aviso de privacidad</h1>
+    <p>Versión para pruebas de desarrollo. Antes de abrir el acceso a terceros,
+      el operador debe publicar su identidad, contacto, base jurídica, transferencias
+      y plazos de conservación confirmados para ese entorno.</p>
+    <h2>Qué datos usa la demo</h2>
+    <p>Para responder por voz, LiveKit transporta audio y citas, Deepgram transcribe tu voz,
+      Anthropic recibe la pregunta, el contexto del turno y los fragmentos recuperados,
+      y ElevenLabs recibe el texto que va a locutar. La aplicación mantiene la conversación
+      y el estado de estudio en la sesión.</p>
+    <p>La biblioteca desplegada usa Supabase para la cuenta invitada, los PDFs y sus índices.
+      OpenAI recibe texto de los fragmentos y de las preguntas para crear embeddings.
+      La demo en este equipo guarda el PDF y el índice en SQLite. El ejemplo usa PDFs ficticios.</p>
+    <h2>Borrado y conservación</h2>
+    <p>Los PDFs privados caducan a los 30 días. Puedes borrarlos antes desde la biblioteca.
+      La aplicación los excluye de las búsquedas y retira el archivo cuando vence cualquier
+      autorización de subida activa. Los enlaces de lectura ya emitidos pueden durar hasta
+      un minuto. Los proveedores, registros y copias de seguridad pueden tener otros plazos.</p>
+    <p>Usa material ficticio, público o preparado expresamente para compartir.
+      Evita datos personales e información empresarial confidencial.</p>
+    <p><a href="/">Volver a la portada</a></p>
+  </main>
+</body>
+</html>

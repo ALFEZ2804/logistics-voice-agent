@@ -1,55 +1,70 @@
 # livekit-ops-agent
 
-Demo de llamadas de voz sobre PDFs: el navegador extrae el texto por página, la API prepara
-fragmentos efímeros y un worker de LiveKit responde por voz usando BM25L. La documentación de
-logística sigue disponible en `console` como modo histórico.
+Agente de voz para conversar con PDFs con texto seleccionable. Puedes probar tres documentos ficticios sin cuenta o, en un entorno con subidas habilitadas, entrar con una cuenta invitada y consultar tu biblioteca. La consola histórica de logística usa los Markdown y envíos locales.
 
-## Arranque local
+## Prueba rápida en este equipo
 
-Requiere Python 3.12, `uv`, un PDF con texto seleccionable para la web y credenciales de voz.
-Redis y LiveKit son necesarios para la llamada documental.
+En PowerShell:
 
 ```powershell
 uv sync
-copy .env.example .env
-uv run uvicorn ops_agent.web.server:app --host 0.0.0.0 --port 8000
-uv run ops-agent dev
+
+# Terminal web
+$env:DOCUMENT_LOCAL_MODE = 'true'
+$env:DOCUMENT_UPLOADS_ENABLED = 'true'
+$env:DOCUMENT_CALLS_ENABLED = 'true'
+$env:LIVEKIT_AGENT_NAME = 'ops-documents-local'
+uv run --no-sync uvicorn ops_agent.web.server:app --host 127.0.0.1 --port 8010
+
+# Terminal voz
+$env:DOCUMENT_LOCAL_MODE = 'true'
+$env:LIVEKIT_AGENT_NAME = 'ops-documents-local'
+uv run --no-sync ops-agent dev
 ```
 
-Abre `http://localhost:8000`. Los procesos web y worker son independientes. El modo histórico
-se ejecuta con `uv run ops-agent console`; `uv run ops-agent start` es el comando de producción
-del worker.
+Abre [la web local](http://127.0.0.1:8010). En **Usar mis documentos**, selecciona o arrastra uno o varios PDF. La subida empieza al instante y cada fila indica cuándo el documento está disponible. Los fallos temporales ofrecen reintento. Para un PDF inválido, corrige el archivo y vuelve a seleccionarlo. Elige los documentos y el idioma e inicia la llamada. Prueba «¿Qué documentos tienes?», «¿De qué van?» y «Resume el documento llamado X». Desde el ejemplo de logística puedes preguntar cuántos intentos hace Rutas del Prado y abrir la página citada.
 
-## Flujo documental
+Ambos procesos usan la raíz del repo y la misma SQLite en `work/documents.sqlite3`. Este modo admite solo loopback y usa BM25L. La voz requiere LiveKit, Deepgram, Anthropic y ElevenLabs. Consulta `.env.example` para los nombres. Si el navegador se conecta y no llega el saludo, comprueba el nombre de dispatch en ambas terminales y que el worker se registró en el mismo proyecto LiveKit.
 
-La web admite un PDF de hasta 10 MiB, 60 páginas y 160.000 caracteres extraídos. El PDF nunca
-se sube: solo se envía el texto extraído. Cada preparación caduca en 15 minutos y solo autoriza
-una llamada de hasta cuatro minutos. Los fragmentos de una sala se consumen una vez y viven en
-Redis temporal. La respuesta cita la página cuando existe evidencia. OCR, varios documentos,
-cuentas, historial y chat escrito están fuera de alcance.
+El idioma elegido se aplica a la transcripción, las respuestas y la voz. En español se usa Álvaro (`3xATW5paiEuC6JI5e3fg`) con `eleven_flash_v2_5` por defecto. Si el worker ya tiene un `ELEVENLABS_VOICE_ID_ES` configurado, actualízalo al nuevo ID para utilizar Álvaro. En inglés se conservan `ELEVENLABS_VOICE_ID` y `ELEVENLABS_MODEL`.
 
-La demo usa Vercel/FastAPI para la web, Upstash Redis REST para el estado efímero, LiveKit Cloud
-para la sala y el worker, Deepgram para STT, Anthropic para LLM y ElevenLabs para TTS. Las
-políticas de retención de cada proveedor son independientes de los TTL de la aplicación.
+## Desarrollo con Supabase
 
-## Variables
-
-Consulta `.env.example`. Además de las credenciales de voz, la web y el worker documental deben
-compartir `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `DEMO_REDIS_PREFIX` y el mismo
-`LIVEKIT_AGENT_NAME`. Activa la demo escribiendo `{prefix}:control:enabled = 1` en Redis. No
-incluyas valores reales en el repositorio.
-
-## Comprobaciones
+En un entorno local desechable con Docker y el CLI:
 
 ```powershell
-uv run --no-sync ruff check --no-cache .
-uv run --no-sync mypy
-uv run --no-sync pytest -q -p no:cacheprovider
+supabase start
+supabase db reset
+uv run --no-sync ops-agent-ingest seed-sample
+uv run --no-sync ops-agent-ingest run
+uv run --no-sync uvicorn ops_agent.web.server:app --host 127.0.0.1 --port 8010
+uv run --no-sync ops-agent dev
 ```
 
-Las evals de `tests/test_uses_tool.py`, `tests/test_rag_answers.py` y
-`tests/test_no_hallucination.py` usan Anthropic real si hay credenciales; sin ellas se omiten.
-La prueba del flujo documental usa un almacén falso y no hace llamadas de pago.
+Inyecta URL, clave publicable y clave de servidor del entorno local usando la salida de `supabase status`. El CLI puede nombrar esas claves `anon` y `service_role` en entornos legacy. No pegues sus valores al chat. Para indexar, añade `OPENAI_API_KEY`. Los tres últimos comandos van en terminales distintas. Crea una cuenta por invitado en Auth. Activa `DOCUMENT_CALLS_ENABLED`, configura `DOCUMENT_IP_HMAC_SECRET` con un valor aleatorio privado en la web y, si vas a probar la biblioteca, activa `DOCUMENT_UPLOADS_ENABLED`.
 
-El despliegue separado y la lista de variables por servicio están en [`DEPLOY.md`](DEPLOY.md).
-La versión histórica se conserva en [`SPEC.md`](SPEC.md).
+## Contratos y límites
+
+La web expone `/api/config`, `/api/sample`, biblioteca privada y `POST /api/calls` con `{source, document_ids, mode, language}`. Los PDF privados se almacenan en `voice-documents`, caducan a los 30 días y se pueden borrar antes. El máximo es 10 MiB, 60 páginas, 160.000 caracteres y 512 chunks; no hay OCR. El cuerpo JSON de la API está limitado a 8 KiB. `/api/token` y `/api/callback` no existen.
+
+La llamada fija su selección al iniciarse. Inicia otra para incluir documentos que pasaron a estar disponibles después. La vista general usa extractos de páginas con texto y conserva sus citas; las preguntas concretas siguen usando la búsqueda documental. Si el resumen generado falla la validación, el agente puede leer extractos originales en el idioma del PDF.
+
+## Comprobaciones offline
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --ignore=tests/test_uses_tool.py --ignore=tests/test_rag_answers.py --ignore=tests/test_no_hallucination.py
+uv run --no-sync ruff check --no-cache src tests scripts
+uv run --no-sync mypy --no-incremental
+git diff --check
+```
+
+La orden de pytest anterior excluye las evals con Anthropic y verifica el ciclo de subida, reserva, búsqueda y borrado en SQLite y los turnos documentales reproducibles. La comprobación de audio, opcional y con proveedores reales, se ejecuta con `uv run --no-sync python scripts/check_live_voice.py <pdf> <pregunta.wav> --language es`. Repite con `--language en` para inglés. Usa un WAV PCM16 mono a 16 kHz y un PDF de prueba con la respuesta en la página dos. Para comprobar la búsqueda léxica de SQLite, graba la pregunta en el idioma del PDF.
+
+Con el stack desechable local arrancado, `supabase test db` comprueba RLS, permisos de RPC,
+leases, aislamiento y caducidad. `uv run --no-sync python scripts/check_local_supabase.py`
+usa el CLI vía `npx` para crear dos usuarios ficticios, verificar un PDF en Storage y retirar los
+datos de esa prueba. El script solo permite URLs de loopback y no necesita proveedores de IA.
+
+## Despliegue
+
+Web, worker de voz y worker de ingesta se despliegan por separado. El orden, rollback, variables y limpieza están en [`DEPLOY.md`](DEPLOY.md). La especificación vigente está en [`SPEC.md`](SPEC.md).

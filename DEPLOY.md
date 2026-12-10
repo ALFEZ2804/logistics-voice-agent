@@ -1,41 +1,22 @@
 # Despliegue
 
-La web FastAPI y el worker de LiveKit se despliegan por separado. Ambos usan el mismo
-`DEMO_REDIS_PREFIX`; el worker no expone un puerto público.
+Web, worker de voz y worker de ingesta se despliegan por separado.
 
-## Web
+## Orden
 
-Configura `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_AGENT_NAME`,
-`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` y `DEMO_REDIS_PREFIX` en Vercel. El entrypoint
-es `src.ops_agent.web.server:app`. Para probar la misma orden local:
+1. Crear un proyecto Supabase de preview y aplicar todas las migraciones, incluida la del catálogo de llamada, antes de actualizar el worker de voz.
+2. Crear las cuentas invitadas desde Auth; el registro público está desactivado.
+3. Ejecutar `ops-agent-ingest seed-sample` y comprobar que las tres fichas están `ready`.
+4. Publicar ingesta con `uv run --no-sync ops-agent-ingest run`.
+5. Publicar el worker de voz con `uv run ops-agent start`.
+6. Publicar FastAPI en Vercel con el entrypoint de `pyproject.toml`. Comprueba en la URL real `/api/config`, el ejemplo y la apertura de sus citas. Prueba la biblioteca con dos cuentas de preview y confirma la selección y el borrado.
 
-```powershell
-uv run uvicorn ops_agent.web.server:app --host 0.0.0.0 --port 8000
-```
+Web necesita `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `LIVEKIT_*`, `DOCUMENT_CALLS_ENABLED`, `DOCUMENT_UPLOADS_ENABLED` y `DOCUMENT_IP_HMAC_SECRET`. Voz usa las variables de LiveKit, la URL y clave de servidor de Supabase, `OPENAI_API_KEY` y los proveedores Deepgram, Anthropic y ElevenLabs. Ingesta usa la misma imagen raíz con URL y clave de servidor de Supabase y `OPENAI_API_KEY`, en un servicio privado de Railway con límite de memoria. Mantén `DOCUMENT_LOCAL_MODE=false` en web y voz desplegadas.
 
-## Worker
+El worker usa Álvaro con `eleven_flash_v2_5` por defecto para español. Si el entorno ya fija `ELEVENLABS_VOICE_ID_ES`, actualiza ese valor al ID documentado en el README para usar la voz nueva.
 
-Configura en LiveKit Cloud las credenciales de Deepgram, Anthropic y ElevenLabs, además de Redis,
-`DEMO_REDIS_PREFIX` y `LIVEKIT_AGENT_NAME`. LiveKit inyecta sus credenciales de conexión.
-El contenedor raíz ejecuta:
+Usa proyecto Supabase y dispatch distintos en preview y producción. Aplica las migraciones versionadas y ejecuta el seed en preview. El rollback recupera en conjunto web y workers de la misma versión y conserva la base. Si vuelves a la demo efímera anterior necesitarás sus variables de Redis. Mantén las subidas desactivadas para la demo pública general y crea una cuenta separada por evaluador.
 
-```sh
-uv run ops-agent start
-```
+La API aplica tres reservas públicas por IP y hora, treinta públicas al día por entorno y doce privadas por persona y hora. Guarda el ámbito público mediante HMAC y elimina las ventanas de más de 48 horas. Los documentos privados se excluyen al vencer sus 30 días. El borrado retira páginas y embeddings de la búsqueda y la limpieza borra el original cuando vence cualquier token de subida, incluido el margen de seguridad. Las lecturas firmadas duran hasta 60 segundos.
 
-Para desarrollo local usa `uv run ops-agent dev`. Mantén un nombre de dispatch y un prefijo Redis
-distintos para dev, preview y producción.
-
-## Redis y seguridad operativa
-
-Antes de probar llamadas activa únicamente el prefijo autorizado con
-`SET voice-doc:v1:dev:control:enabled 1`. Un valor ausente o distinto de `1` devuelve `503`.
-No copies secretos al chat ni al repositorio. La API no registra tokens, texto, audio, IP ni
-argumentos de herramientas.
-
-## Verificación
-
-Publica primero el worker de pruebas y después la preview web con sus credenciales. Abre la URL
-real, carga `sample-logistics.json` desde el botón de ejemplo, pregunta por los intentos de
-entrega y comprueba la cita de la página 2. Verifica también que `/api/token` devuelve 404 y que
-`/api/callback` no existe. Repite el flujo en producción solo después de autorizarlo.
+Tras una prueba, borra los documentos desde la aplicación, comprueba que la limpieza retiró los originales y después retira la cuenta de Auth. Revisa logs, regiones, transferencias, retención y backups de cada proveedor. Completa el aviso con los datos del operador antes de abrir llamadas a terceros. Consulta el recorrido de datos en `SPEC.md` y utiliza materiales ficticios, públicos o preparados expresamente para compartir.

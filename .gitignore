@@ -20,6 +20,7 @@ __pycache__/
 # Caché de modelos de fastembed
 .fastembed_cache/
 fastembed_cache/
+data/local-demo.sqlite3
 
 # Artefactos de build del paquete
 dist/
@@ -30,3 +31,5 @@ dist/
 
 .vercel
 .env*
+supabase/.branches/
+supabase/.temp/

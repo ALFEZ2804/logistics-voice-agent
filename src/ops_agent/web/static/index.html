@@ -1,36 +1,229 @@
 <!doctype html>
 <html lang="es">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Voice PDF Demo</title><link rel="stylesheet" href="/styles.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Archivo Vivo — Conversa con tus documentos</title>
+  <meta name="description" content="Sube tus PDFs y pregunta por voz. El agente responde con la página exacta que respalda cada dato.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <main class="shell">
-    <p class="eyebrow">VOICE PDF DEMO</p>
-    <h1>Habla con tu documento.</h1>
-    <p class="lede">Sube un PDF con texto seleccionable o prueba la documentación ficticia de logística.</p>
-    <section class="panel" aria-labelledby="document-title">
-      <h2 id="document-title">Prepara una llamada</h2>
-      <div class="actions">
-        <label class="upload"><span>Elegir PDF</span><input id="pdfInput" type="file" accept="application/pdf"></label>
-        <button id="sampleBtn" class="secondary" type="button">Usar ejemplo de logística</button>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="topbar" data-call-background>
+    <a class="wordmark" href="/">
+      <span class="wordmark__mark" aria-hidden="true">◧</span>
+      <span>ARCHIVO VIVO</span>
+    </a>
+    <div class="topbar__meta">
+      <span class="mono topbar__demo">DEMO · VOZ SOBRE PDF</span>
+      <a class="topbar__link" href="/privacidad/">Privacidad</a>
+    </div>
+  </header>
+
+  <main class="shell" data-call-background>
+    <section class="hero">
+      <div>
+        <h1>Habla con<br><em>tus documentos.</em></h1>
       </div>
-      <p id="fileName" class="muted">Aún no has seleccionado un documento.</p>
-      <p class="privacy">El PDF se lee en tu navegador. Enviamos el texto extraído para preparar la llamada y los fragmentos relevantes al modelo durante la conversación. El audio pasa por los proveedores de voz. Usa documentos que puedas compartir.</p>
-      <div id="status" class="status" role="status" aria-live="polite">Vacío · elige un PDF o el ejemplo.</div>
-      <button id="callBtn" class="primary" type="button" disabled>Iniciar llamada</button>
-      <button id="hangupBtn" class="danger" type="button" hidden>Colgar</button>
+      <div class="hero__side">
+        <p class="lede">Sube tus PDFs o prueba el ejemplo. Pregunta por voz y abre las páginas que el agente cite en su respuesta.</p>
+      </div>
     </section>
-    <section id="callPanel" class="panel" hidden aria-labelledby="call-title">
-      <h2 id="call-title">Transcripción</h2>
-      <p id="callState" class="status">Conectando…</p>
-      <div id="transcript" class="transcript" aria-live="polite"></div>
-      <p id="callNote" class="muted"></p>
-      <button id="enableAudioBtn" class="secondary" type="button" hidden>Activar audio</button>
-      <audio id="agentAudio" autoplay></audio>
-    </section>
-    <p class="muted">Límite de demo: una preparación por llamada, 4 minutos, 10 MiB, 60 páginas y 160.000 caracteres extraídos.</p>
+
+    <nav class="sources" aria-label="Origen de los documentos">
+      <button id="sampleBtn" class="source-tab" type="button" aria-pressed="false">
+        <span class="source-tab__body">
+          <strong>Ejemplo de logística</strong>
+          <small>Tres PDFs de muestra listos para probar</small>
+        </span>
+        <span class="source-tab__arrow" aria-hidden="true">↗</span>
+      </button>
+      <button id="libraryBtn" class="source-tab" type="button" aria-pressed="false">
+        <span class="source-tab__body">
+          <strong>Mi biblioteca</strong>
+          <small>Sube varios PDFs y elige cuáles entran</small>
+        </span>
+        <span class="source-tab__arrow" aria-hidden="true">↗</span>
+      </button>
+    </nav>
+
+    <p id="status" class="status status--page" role="status"></p>
+
+    <div class="layout">
+      <div class="column">
+        <section id="sample" class="panel" hidden aria-labelledby="sampleTitle">
+          <header class="panel__head">
+            <h2 id="sampleTitle">Preguntas para romper el hielo</h2>
+          </header>
+          <ul id="suggestions" class="suggestions"></ul>
+          <p class="panel__foot mono">TRES DOCUMENTOS · ENTREGAS, INCIDENCIAS Y DEVOLUCIONES</p>
+        </section>
+
+        <section id="auth" class="panel" hidden aria-labelledby="authTitle">
+          <header class="panel__head">
+            <h2 id="authTitle">Entra en tu biblioteca</h2>
+          </header>
+          <form id="login" class="form">
+            <label class="field">Correo
+              <input name="email" type="email" autocomplete="username" required>
+            </label>
+            <label class="field">Contraseña
+              <input name="password" type="password" autocomplete="current-password" required>
+            </label>
+            <p id="authStatus" class="status" role="status"></p>
+            <button class="btn btn--primary" type="submit">Entrar en la biblioteca</button>
+          </form>
+        </section>
+
+        <section id="library" class="panel" hidden aria-labelledby="libraryTitle">
+          <header class="panel__head panel__head--row">
+            <div>
+              <h2 id="libraryTitle">Documentos de la biblioteca</h2>
+            </div>
+            <button id="logout" class="btn btn--ghost btn--small" type="button" hidden>Cerrar sesión</button>
+          </header>
+
+          <form id="upload" class="upload" hidden>
+            <label class="dropzone" id="dropzone" for="pdfInput" tabindex="0">
+              <input id="pdfInput" type="file" accept=".pdf,application/pdf" multiple aria-label="Elegir archivos PDF" aria-describedby="pdfHelp" tabindex="-1">
+              <span class="dropzone__mark" aria-hidden="true">＋</span>
+              <span class="dropzone__copy">
+                <strong>Arrastra tus PDFs aquí</strong>
+                <span id="pdfHelp">O haz clic para elegirlos. Usa PDFs con texto seleccionable, de hasta 10 MiB y 60 páginas.</span>
+              </span>
+              <span class="dropzone__meta mono">PDF · MÁX. 10 MiB</span>
+            </label>
+            <p id="uploadStatus" class="status" role="status"></p>
+            <ul id="uploadQueue" class="queue" aria-live="polite"></ul>
+          </form>
+          <p id="uploadsOff" class="notice" hidden>Las subidas están desactivadas en este entorno.</p>
+
+          <div class="toolbar">
+            <label class="toolbar__search">Buscar
+              <input id="filter" type="search" placeholder="Título del documento" autocomplete="off">
+            </label>
+            <label>Orden
+              <select id="sort">
+                <option value="desc">Recientes primero</option>
+                <option value="asc">Antiguos primero</option>
+              </select>
+            </label>
+            <button id="refresh" class="btn btn--ghost btn--small" type="button">Actualizar</button>
+          </div>
+
+          <div class="selection-bar">
+            <p id="selectionStatus" class="mono">0 DOCUMENTOS SELECCIONADOS</p>
+            <div class="selection-bar__actions">
+              <button id="selectAll" class="linkbtn" type="button">Todos</button>
+              <button id="selectNone" class="linkbtn" type="button">Ninguno</button>
+            </div>
+          </div>
+          <p id="libraryStatus" class="status" role="status"></p>
+          <div id="documents" class="documents"></div>
+        </section>
+      </div>
+
+      <aside class="column column--aside">
+        <section id="options" class="panel panel--call" hidden aria-labelledby="optionsTitle">
+          <header class="panel__head">
+            <h2 id="optionsTitle">Configura la llamada</h2>
+          </header>
+
+          <div class="choice">
+            <span class="choice__label mono">IDIOMA</span>
+            <div class="segmented" role="group" aria-label="Idioma de la llamada">
+              <button id="langEs" class="segmented__btn is-active" type="button" data-language="es" aria-pressed="true">Español</button>
+              <button id="langEn" class="segmented__btn" type="button" data-language="en" aria-pressed="false">English</button>
+            </div>
+          </div>
+
+          <label class="field">Modo
+            <select id="mode">
+              <option value="ask">Consultar documentos</option>
+              <optgroup label="Opciones de estudio">
+                <option value="tutor">Tutor socrático</option>
+                <option value="exam">Examen oral</option>
+              </optgroup>
+            </select>
+          </label>
+
+          <p id="callHint" class="call-hint mono">ELIGE UN ORIGEN PARA CONECTAR</p>
+          <button id="callBtn" class="call-btn" type="button" disabled>
+            <span class="call-btn__wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="call-btn__label">Empezar llamada</span>
+            <span class="call-btn__arrow" aria-hidden="true">↗</span>
+          </button>
+
+          <p class="privacy">El servidor procesa los PDFs que subes. Se guardan en la biblioteca hasta 30 días y puedes borrarlos antes. Durante la llamada, los proveedores procesan tu voz y el modelo recibe los fragmentos relevantes. <a href="/privacidad/">Aviso de privacidad</a>.</p>
+          <p id="callError" class="status" role="status"></p>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="footer">
+      <a href="/privacidad/">Aviso de privacidad</a>
+    </footer>
   </main>
+
+  <div class="mobile-call" id="mobileCallBar" data-call-background hidden>
+    <div class="mobile-call__copy">
+      <span id="mobileCallLabel" class="mono">SIN DOCUMENTOS</span>
+    </div>
+    <button id="mobileCall" class="btn btn--primary" type="button" disabled>Llamar</button>
+  </div>
+
+  <div class="call" id="callPanel" hidden>
+    <section id="callDialog" class="call__panel" role="dialog" aria-modal="true" aria-labelledby="callTitle" tabindex="-1">
+      <header class="call__top">
+        <div class="call__identity">
+          <span class="live-dot" id="liveDot" aria-hidden="true" hidden></span>
+          <div>
+            <p id="callTimer" class="mono">00:00</p>
+            <h2 id="callTitle">Mesa de escucha</h2>
+          </div>
+        </div>
+        <button id="hangupTop" class="btn btn--ghost btn--small" type="button">Colgar</button>
+      </header>
+
+      <div class="call__stage">
+        <div class="viz-frame">
+          <canvas id="viz" aria-hidden="true"></canvas>
+          <span class="viz-frame__corner viz-frame__corner--tl" aria-hidden="true"></span>
+          <span class="viz-frame__corner viz-frame__corner--tr" aria-hidden="true"></span>
+          <span class="viz-frame__corner viz-frame__corner--bl" aria-hidden="true"></span>
+          <span class="viz-frame__corner viz-frame__corner--br" aria-hidden="true"></span>
+        </div>
+        <div class="call__levels mono">
+          <span id="userVoice" class="call__voice" data-voice="user" data-active="false">Tu micrófono</span>
+          <span id="agentVoice" class="call__voice" data-voice="agent" data-active="false">Audio del agente</span>
+        </div>
+        <p id="callState" class="call__state mono" role="status">CONECTANDO…</p>
+        <p id="callNote" class="call__note">Preparando el micrófono y la sesión.</p>
+      </div>
+
+      <div class="call__sources">
+        <div class="call__sources-head">
+          <span class="mono">FUENTES DEL ÚLTIMO TURNO</span>
+          <span id="citationCount" class="mono">0</span>
+        </div>
+        <ol id="citations" class="sources-list" aria-live="polite"></ol>
+        <p id="citationsEmpty" class="sources-empty">En cuanto el agente responda, aquí aparecerá la página exacta que lo respalda.</p>
+        <p id="citationError" class="status" role="status"></p>
+      </div>
+
+      <footer class="call__actions">
+        <button id="muteBtn" class="btn btn--ghost" type="button" aria-label="Silenciar micrófono" aria-pressed="false" disabled>Silenciar micro</button>
+        <button id="enableAudio" class="btn btn--primary" type="button" hidden>Activar audio</button>
+        <button id="hangupBtn" class="btn btn--danger" type="button">Colgar</button>
+      </footer>
+    </section>
+  </div>
+
+  <audio id="agentAudio" autoplay></audio>
   <script type="module" src="/app.js"></script>
 </body>
 </html>
