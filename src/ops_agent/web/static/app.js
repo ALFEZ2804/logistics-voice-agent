@@ -12,6 +12,7 @@ const state = {
   supabase: null,
   configuration: null,
   library: null,
+  uploadOpen: false,
   signingOut: false,
   refresh: null,
   poll: null,
@@ -80,11 +81,16 @@ function setSource(source) {
     state.refresh?.abort();
   }
   state.source = source;
+  $("layout").dataset.source = source;
   markSourceTab(source);
   $("sample").hidden = source !== "sample";
   $("library").hidden = source !== "library";
   $("auth").hidden = true;
   $("options").hidden = false;
+  $("logout").hidden = source !== "library" || !state.supabase;
+  $("optionsIntro").textContent = source === "sample"
+    ? "Tres PDFs de logística ya preparados. Elige idioma y modo para probar la voz."
+    : "Elige qué PDFs podrá consultar y configura la siguiente llamada.";
   status("status", "");
   updateCallButton();
 }
@@ -166,7 +172,9 @@ async function openLibrary() {
   }
   setSource("library");
   $("logout").hidden = !state.supabase;
-  $("upload").hidden = !config.uploads_enabled;
+  $("addDocumentBtn").hidden = !config.uploads_enabled;
+  $("upload").hidden = !config.uploads_enabled || !state.uploadOpen;
+  $("addDocumentBtn").setAttribute("aria-expanded", String(!$("upload").hidden));
   $("uploadsOff").hidden = config.uploads_enabled;
   await refreshDocuments(true);
 }
@@ -200,6 +208,7 @@ $("login").onsubmit = (event) => {
 function resetLibrary() {
   state.library?.abort.abort();
   state.library = null;
+  state.uploadOpen = false;
   state.documents = [];
   state.selected.clear();
   state.known.clear();
@@ -217,6 +226,7 @@ function resetLibrary() {
 
 function showLibraryLogin() {
   state.source = null;
+  $("layout").dataset.source = "auth";
   $("sample").hidden = true;
   $("library").hidden = true;
   $("options").hidden = true;
@@ -312,19 +322,21 @@ function renderEmpty() {
   const title = document.createElement("h3");
   title.textContent = "Tu biblioteca está vacía";
   const text = document.createElement("p");
-  const uploads = $("upload").hidden === false;
+  const uploads = !$("addDocumentBtn").hidden;
   text.textContent = uploads
     ? "Añade uno o varios PDFs. Podrás seleccionarlos cuando estén listos."
     : "No hay documentos cargados. Puedes probar la mesa con el ejemplo de logística.";
   empty.append(mark, title, text);
-  if (!uploads) {
-    const action = document.createElement("button");
-    action.type = "button";
-    action.className = "btn btn--primary";
-    action.textContent = "Probar con el ejemplo";
-    action.onclick = () => $("sampleBtn").click();
-    empty.append(action);
-  }
+  const action = document.createElement("button");
+  action.type = "button";
+  action.className = "btn btn--primary";
+  action.textContent = uploads ? "Añadir PDF" : "Probar con el ejemplo";
+  action.onclick = () => {
+    if (!uploads) return $("sampleBtn").click();
+    if (!state.uploadOpen) $("addDocumentBtn").click();
+    $("dropzone").focus();
+  };
+  empty.append(action);
   $("documents").replaceChildren(empty);
 }
 
@@ -587,6 +599,12 @@ async function refreshDocuments(resetDeadline = false) {
 }
 
 $("refresh").onclick = () => busy($("refresh"), () => refreshDocuments(true));
+$("addDocumentBtn").onclick = () => {
+  state.uploadOpen = !state.uploadOpen;
+  $("upload").hidden = !state.uploadOpen;
+  $("addDocumentBtn").setAttribute("aria-expanded", String(state.uploadOpen));
+  if (state.uploadOpen) $("dropzone").focus();
+};
 $("filter").oninput = renderDocuments;
 $("sort").onchange = renderDocuments;
 $("selectAll").onclick = () => {

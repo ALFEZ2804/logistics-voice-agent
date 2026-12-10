@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=notebook-20261210-3">
 </head>
 <body>
   <div class="grain" aria-hidden="true"></div>
@@ -44,8 +44,8 @@
       </button>
       <button id="libraryBtn" class="source-tab" type="button" aria-pressed="false">
         <span class="source-tab__body">
-          <strong>Mi biblioteca</strong>
-          <small>Sube varios PDFs y elige cuáles entran</small>
+          <strong>Mi agente documental</strong>
+          <small>Mis fuentes y conversación</small>
         </span>
         <span class="source-tab__arrow" aria-hidden="true">↗</span>
       </button>
@@ -53,8 +53,8 @@
 
     <p id="status" class="status status--page" role="status"></p>
 
-    <div class="layout">
-      <div class="column">
+    <div id="layout" class="layout">
+      <div class="column column--documents">
         <section id="sample" class="panel" hidden aria-labelledby="sampleTitle">
           <header class="panel__head">
             <h2 id="sampleTitle">Preguntas para romper el hielo</h2>
@@ -80,11 +80,12 @@
         </section>
 
         <section id="library" class="panel" hidden aria-labelledby="libraryTitle">
-          <header class="panel__head panel__head--row">
+          <header class="panel__head panel__head--row library__head">
             <div>
-              <h2 id="libraryTitle">Documentos de la biblioteca</h2>
+              <p class="library__eyebrow mono">FUENTES DEL AGENTE</p>
+              <h2 id="libraryTitle">Documentos</h2>
             </div>
-            <button id="logout" class="btn btn--ghost btn--small" type="button" hidden>Cerrar sesión</button>
+            <button id="addDocumentBtn" class="btn btn--ghost btn--small" type="button" aria-controls="upload" aria-expanded="false" hidden>+ Añadir PDF</button>
           </header>
 
           <form id="upload" class="upload" hidden>
@@ -127,11 +128,21 @@
         </section>
       </div>
 
-      <aside class="column column--aside">
+      <div class="column column--config">
         <section id="options" class="panel panel--call" hidden aria-labelledby="optionsTitle">
-          <header class="panel__head">
-            <h2 id="optionsTitle">Configura la llamada</h2>
+          <header class="panel__head panel__head--row">
+            <div>
+              <p class="library__eyebrow mono">CONVERSACIÓN</p>
+              <h2 id="optionsTitle">Tu agente documental</h2>
+              <p id="optionsIntro" class="panel__intro">Elige qué PDFs podrá consultar y configura la siguiente llamada.</p>
+            </div>
+            <button id="logout" class="btn btn--ghost btn--small" type="button" hidden>Cerrar sesión</button>
           </header>
+
+          <div class="voice-intro">
+            <span class="voice-intro__icon" aria-hidden="true">◉</span>
+            <p>Pregunta en voz alta. Las respuestas mostrarán las páginas de los documentos consultados.</p>
+          </div>
 
           <div class="choice">
             <span class="choice__label mono">IDIOMA</span>
@@ -161,7 +172,7 @@
           <p class="privacy">El servidor procesa los PDFs que subes. Se guardan en la biblioteca hasta 30 días y puedes borrarlos antes. Durante la llamada, los proveedores procesan tu voz y el modelo recibe los fragmentos relevantes. <a href="/privacidad/">Aviso de privacidad</a>.</p>
           <p id="callError" class="status" role="status"></p>
         </section>
-      </aside>
+      </div>
     </div>
 
     <footer class="footer">
@@ -224,6 +235,6 @@
   </div>
 
   <audio id="agentAudio" autoplay></audio>
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/app.js?v=notebook-20261210-2"></script>
 </body>
 </html>
