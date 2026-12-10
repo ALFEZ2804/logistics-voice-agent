@@ -48,6 +48,8 @@ Inyecta URL, clave publicable y clave de servidor del entorno local usando la sa
 
 La web expone `/api/config`, `/api/sample`, biblioteca privada y `POST /api/calls` con `{source, document_ids, mode, language}`. Los PDF privados se almacenan en `voice-documents`, caducan a los 30 días y se pueden borrar antes. El máximo es 10 MiB, 60 páginas, 160.000 caracteres y 512 chunks; no hay OCR. El cuerpo JSON de la API está limitado a 8 KiB. `/api/token` y `/api/callback` no existen.
 
+`/api/config` publica los límites de PDF que muestra la web. Los errores permanentes de extracción indican qué límite o formato corregir; los fallos temporales de proveedor o tiempo de procesamiento admiten reintento tras aplicar la migración `202612100001_ingestion_retry_reasons.sql`. La [auditoría de límites](DOCUMENT_LIMITS_AUDIT.md) compara los techos actuales con una posible ampliación.
+
 La llamada fija su selección al iniciarse. Inicia otra para incluir documentos que pasaron a estar disponibles después. La vista general usa extractos de páginas con texto y conserva sus citas; las preguntas concretas siguen usando la búsqueda documental. Si el resumen generado falla la validación, el agente puede leer extractos originales en el idioma del PDF.
 
 ## Comprobaciones offline

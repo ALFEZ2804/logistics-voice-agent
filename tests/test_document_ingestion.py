@@ -26,6 +26,39 @@ def test_invalid_and_blank_pdfs_have_distinct_codes() -> None:
     assert blank.value.code == "no_text"
 
 
+@pytest.mark.parametrize(
+    ("pages", "expected"),
+    [(61, "page_limit"), (1, "text_limit")],
+)
+def test_extraction_limits_have_specific_codes(
+    monkeypatch: pytest.MonkeyPatch, pages: int, expected: str
+) -> None:
+    class Page:
+        def extract_text(self) -> str:
+            return "x" * (160_001 if pages == 1 else 1)
+
+    class Reader:
+        is_encrypted = False
+
+        def __init__(self, _payload: BytesIO, *, strict: bool) -> None:
+            self.pages = [Page() for _ in range(pages)]
+
+    monkeypatch.setattr("ops_agent.pdf_extract.PdfReader", Reader)
+    with pytest.raises(IngestionFailureError) as failure:
+        extract_pdf(b"%PDF-test")
+    assert failure.value.code == expected
+
+
+def test_chunk_limit_is_not_reported_as_invalid_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    def too_many(_pages: object) -> None:
+        raise ValueError("Too many chunks")
+
+    monkeypatch.setattr("ops_agent.pdf_extract.chunk_document", too_many)
+    with pytest.raises(IngestionFailureError) as failure:
+        extract_pdf((EXAMPLES / "devoluciones.pdf").read_bytes())
+    assert failure.value.code == "chunk_limit"
+
+
 def test_encrypted_pdf_rejected_and_blank_page_preserved() -> None:
     writer = PdfWriter()
     writer.add_blank_page(600, 800)

@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions, auth;
 
-select plan(30);
+select plan(33);
 
 select ok((select not public and file_size_limit = 10485760
            from storage.buckets where id = 'voice-documents'), 'private PDF bucket');
@@ -119,6 +119,21 @@ select is((select count(*) from call_document_catalog((select id from fixture wh
 select lives_ok('select * from cleanup_documents()', 'cleanup can transition expired documents');
 select is((select count(*) from pages where document_id = (select id from fixture where name='doc')),
   0::bigint, 'expiry cleanup removes indexed pages');
+
+select is(reserve_document('00000000-0000-0000-0000-000000000113',
+  (select id from fixture where name='owner'), 'Retry example', 1200)->>'status',
+  'awaiting_upload', 'a second document can be reserved');
+select is(change_document('00000000-0000-0000-0000-000000000113',
+  (select id from fixture where name='owner'), 'complete', 1200)->>'status',
+  'queued', 'second document enters ingestion queue');
+create temporary table retry_lease as select claim_ingestion(array[
+  '00000000-0000-0000-0000-000000000113'::uuid
+]) as job;
+select ok(finish_ingestion('00000000-0000-0000-0000-000000000113',
+  (select (job->>'lease_id')::uuid from retry_lease), '[]', 'processing_timeout')
+  and (select status = 'queued' from documents
+       where id = '00000000-0000-0000-0000-000000000113'),
+  'processing timeout retains automatic retry');
 
 select * from finish();
 rollback;

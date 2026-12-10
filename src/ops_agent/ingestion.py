@@ -65,9 +65,11 @@ async def _ingest(store: SupabaseLibrary, embeddings: OpenAIEmbeddings, lease: L
     except IngestionFailureError as exc:
         error = exc.code
     except DocumentError as exc:
-        error = exc.code if exc.status == 422 else "ingestion_unavailable"
-    except (EmbeddingError, OSError, TimeoutError):
-        error = "ingestion_unavailable"
+        error = exc.code if exc.status == 422 else "provider_unavailable"
+    except TimeoutError:
+        error = "processing_timeout"
+    except (EmbeddingError, OSError):
+        error = "provider_unavailable"
     await store.rpc(
         "finish_ingestion", p_id=lease.id, p_lease=lease.lease_id, p_pages=pages, p_error=error
     )
