@@ -50,6 +50,26 @@ async def test_old_document_body_is_rejected(client: httpx.AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_public_sample_manifest_does_not_require_private_library(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get("/api/sample")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["documents"]) == 3
+    assert len(body["questions"]) == 3
+
+    config = (await client.get("/api/config")).json()
+    assert config["library_available"] is False
+    assert config["uploads_enabled"] is False
+    assert config["calls_error_code"] == "calls_disabled"
+
+    library = await client.get("/api/documents")
+    assert library.status_code == 503
+    assert library.json()["error"]["code"] == "library_unavailable"
+
+
+@pytest.mark.asyncio
 async def test_upload_limits_are_served_from_backend(client: httpx.AsyncClient) -> None:
     limits = (await client.get("/api/config")).json()["upload_limits"]
     assert limits == {
@@ -74,3 +94,4 @@ async def test_new_call_contract_validates_before_infrastructure(client: httpx.A
 async def test_legacy_token_and_callback_routes_are_closed(client: httpx.AsyncClient) -> None:
     assert (await client.get("/api/token")).status_code == 404
     assert (await client.post("/api/callback", json={})).status_code in {404, 405}
+
