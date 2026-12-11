@@ -77,6 +77,21 @@ async def _ingest(store: SupabaseLibrary, embeddings: OpenAIEmbeddings, lease: L
         _log.warning("ingestion_attempt_failed", code=error)
 
 
+async def process_document(
+    store: SupabaseLibrary, embeddings: OpenAIEmbeddings, document_id: str
+) -> bool:
+    """Procesa un documento ya subido reclamando su lease; False si no estaba en cola.
+
+    Lo usa la web para ingestar en la propia petición de subida (sin worker externo)
+    y el worker en segundo plano como respaldo cuando no hay lease disponible.
+    """
+    lease = await store.rpc("claim_ingestion", p_only=[document_id])
+    if lease is None:
+        return False
+    await _ingest(store, embeddings, Lease.model_validate(lease))
+    return True
+
+
 async def run_worker(store: SupabaseLibrary, embeddings: OpenAIEmbeddings) -> None:
     next_cleanup = 0.0
     while True:
@@ -145,7 +160,7 @@ def main() -> None:
         raise SystemExit(str(exc)) from None
 
 
-__all__ = ["ExtractedDocument", "IngestionFailureError", "extract_pdf", "main"]
+__all__ = ["ExtractedDocument", "IngestionFailureError", "extract_pdf", "main", "process_document"]
 
 if __name__ == "__main__":
     main()

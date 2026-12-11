@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -24,14 +25,18 @@ from livekit import api
 from pydantic import BaseModel, ValidationError
 
 from ..config import DocumentSettings
+from ..ingestion import process_document
 from ..library_store import SupabaseLibrary
+from ..logging import get_logger
 from ..models import CallRequest, CallSource, DocumentError, DocumentReservation
 from ..pdf_extract import MAX_EXTRACTED_CHARS, MAX_PDF_BYTES, MAX_PDF_PAGES
 from ..rag.documents import MAX_DOCUMENT_CHUNKS
+from ..rag.embeddings import OpenAIEmbeddings
 from ..sample_corpus import sample_manifest
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_JSON = 8 * 1024
+_log = get_logger("ops_agent.web")
 
 
 @asynccontextmanager
@@ -217,9 +222,22 @@ async def complete(
     doc_id: UUID, request: Request, settings: Config, store: Backend
 ) -> JSONResponse:
     owner = await _owner(request, store)
-    return _response(
-        await store.complete(owner, doc_id, uploads_enabled=settings.document_uploads_enabled), 202
+    result = await store.complete(
+        owner, doc_id, uploads_enabled=settings.document_uploads_enabled
     )
+    if settings.openai_api_key:
+        # Ingesta síncrona en la petición: subir un documento no exige un worker externo
+        # 24/7. Si no termina a tiempo, el documento queda en cola para el worker local
+        # o para el reintento del usuario; la respuesta es la misma de siempre (202).
+        embeddings = OpenAIEmbeddings(
+            settings.openai_api_key.get_secret_value(), request.app.state.http_client
+        )
+        try:
+            async with asyncio.timeout(50):
+                await process_document(store, embeddings, str(doc_id))
+        except (TimeoutError, DocumentError):
+            _log.warning("inline_ingestion_deferred", document_id=str(doc_id))
+    return _response(result, 202)
 
 
 @app.post("/api/documents/{doc_id}/retry")
