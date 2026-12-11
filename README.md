@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/ALFEZ2804/logistics-voice-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/ALFEZ2804/logistics-voice-agent/actions/workflows/tests.yml)
 
-Agente de voz para conversar con PDFs con texto seleccionable. Puedes probar tres documentos ficticios sin cuenta o, en un entorno con subidas habilitadas, entrar con una cuenta invitada y consultar tu biblioteca. La consola histórica de logística usa los Markdown y envíos locales.
+Agente de voz para conversar con PDFs con texto seleccionable. Puedes probar tres documentos ficticios sin cuenta o, en un entorno con subidas habilitadas, continuar con una sesión anónima y consultar tu biblioteca. La consola histórica de logística usa los Markdown y envíos locales.
 
 ## Desarrollo local (el mismo modo que producción)
 
@@ -26,7 +26,7 @@ uv run --no-sync uvicorn ops_agent.web.server:app --host 127.0.0.1 --port 8010
 uv run --no-sync ops-agent dev
 ```
 
-Abre [la web local](http://127.0.0.1:8010). Desde el ejemplo de logística puedes preguntar cuántos intentos hace Rutas del Prado y abrir la página citada. Para la biblioteca privada entra con una cuenta invitada de Supabase Auth: en **Usar mis documentos**, selecciona o arrastra uno o varios PDF; la ingesta los procesa y cada fila indica cuándo están disponibles para preguntar. Los fallos temporales ofrecen reintento; para un PDF inválido, corrige el archivo y vuelve a seleccionarlo.
+Abre [la web local](http://127.0.0.1:8010). Desde el ejemplo de logística puedes preguntar cuántos intentos hace Rutas del Prado y abrir la página citada. Para la biblioteca privada continúa con una sesión anónima de Supabase Auth (sin email ni contraseña): en **Usar mis documentos**, selecciona o arrastra uno o varios PDF; la ingesta los procesa y cada fila indica cuándo están disponibles para preguntar. Los fallos temporales ofrecen reintento; para un PDF inválido, corrige el archivo y vuelve a seleccionarlo.
 
 La recuperación es la híbrida de producción (embeddings de OpenAI + ranking en SQL; funciona entre idiomas, p. ej. pregunta en inglés sobre un PDF en español). La voz requiere LiveKit, Deepgram, Anthropic y ElevenLabs. Si el navegador se conecta y no llega el saludo, comprueba el nombre de dispatch en ambas terminales y que el worker se registró en el mismo proyecto LiveKit.
 
@@ -53,7 +53,7 @@ uv run --no-sync uvicorn ops_agent.web.server:app --host 127.0.0.1 --port 8010
 uv run --no-sync ops-agent dev
 ```
 
-Inyecta URL, clave publicable y clave de servidor del entorno local usando la salida de `supabase status`. El CLI puede nombrar esas claves `anon` y `service_role` en entornos legacy. No pegues sus valores al chat. Para indexar, añade `OPENAI_API_KEY`. Los tres últimos comandos van en terminales distintas. Crea una cuenta por invitado en Auth. Activa `DOCUMENT_CALLS_ENABLED`, configura `DOCUMENT_IP_HMAC_SECRET` con un valor aleatorio privado en la web y, si vas a probar la biblioteca, activa `DOCUMENT_UPLOADS_ENABLED`.
+Inyecta URL, clave publicable y clave de servidor del entorno local usando la salida de `supabase status`. El CLI puede nombrar esas claves `anon` y `service_role` en entornos legacy. No pegues sus valores al chat. Para indexar, añade `OPENAI_API_KEY`. Los tres últimos comandos van en terminales distintas. Habilita los inicios de sesión anónimos en Auth y desactiva el registro por email. Activa `DOCUMENT_CALLS_ENABLED`, configura `DOCUMENT_IP_HMAC_SECRET` con un valor aleatorio privado en la web y, si vas a probar la biblioteca, activa `DOCUMENT_UPLOADS_ENABLED`.
 
 ## Contratos y límites
 
@@ -72,7 +72,7 @@ uv run --no-sync mypy --no-incremental
 git diff --check
 ```
 
-La orden de pytest anterior excluye las evals con Anthropic y verifica el ciclo de subida, reserva, búsqueda y borrado en SQLite y los turnos documentales reproducibles. La comprobación de audio, opcional y con proveedores reales, se ejecuta con `uv run --no-sync python scripts/check_live_voice.py <pdf> <pregunta.wav> --language es`. Repite con `--language en` para inglés. Usa un WAV PCM16 mono a 16 kHz y un PDF de prueba con la respuesta en la página dos. La biblioteca exige sesión: exporta antes un access token de cuenta invitada en `LIBRARY_ACCESS_TOKEN`.
+La orden de pytest anterior excluye las evals con Anthropic y verifica el ciclo de subida, reserva, búsqueda y borrado contra Supabase (transporte simulado) y los turnos documentales reproducibles. La comprobación de audio, opcional y con proveedores reales, se ejecuta con `uv run --no-sync python scripts/check_live_voice.py <pdf> <pregunta.wav> --language es`. Repite con `--language en` para inglés. Usa un WAV PCM16 mono a 16 kHz y un PDF de prueba con la respuesta en la página dos. La biblioteca exige sesión: exporta antes un access token de sesión (anónima o invitada) en `LIBRARY_ACCESS_TOKEN`.
 
 Con el stack desechable local arrancado, `supabase test db` comprueba RLS, permisos de RPC,
 leases, aislamiento y caducidad. `uv run --no-sync python scripts/check_local_supabase.py`

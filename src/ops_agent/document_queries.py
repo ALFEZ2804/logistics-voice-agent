@@ -77,7 +77,8 @@ _CONVERSATION_PATTERNS: tuple[tuple[ConversationIntent, re.Pattern[str]], ...] =
     for intent, pattern in (
         (
             "audio",
-            r"(?:me oyes|me escuchas|se me oye|puedes oirme|puedes escucharme|"
+            r"(?:me oyes|me escuchas|se me oye|puedes oirme|puedes escucharme|me recibes|"
+            r"me estas escuchando|estas ahi|sigues ahi|"
             r"can you hear me|do you hear me|are you there|is my microphone working)",
         ),
         (
@@ -129,13 +130,39 @@ _CONVERSATION_PATTERNS: tuple[tuple[ConversationIntent, re.Pattern[str]], ...] =
 )
 
 
-def conversation_intent(question: str) -> ConversationIntent | None:
-    """Solo reconoce turnos completos de charla; cualquier mezcla pasa a documentos."""
-    value = normalize(question)
+def _phrase_intent(value: str) -> ConversationIntent | None:
     return next(
         (intent for intent, pattern in _CONVERSATION_PATTERNS if pattern.fullmatch(value)),
         None,
     )
+
+
+def conversation_intent(question: str) -> ConversationIntent | None:
+    """Reconoce turnos de charla solos o combinados («hola, ¿me escuchas?»).
+
+    Una mezcla con una pregunta sobre documentos no casa ninguna frase completa
+    y pasa a la ruta documental, como antes.
+    """
+    value = normalize(question)
+    direct = _phrase_intent(value)
+    if direct is not None:
+        return direct
+    segments = [seg.strip() for seg in re.split(r"\b(?:y|and)\b", value) if seg.strip()]
+    segment_intents = [_phrase_intent(seg) for seg in segments]
+    if len(segments) > 1 and all(intent is not None for intent in segment_intents):
+        return next(
+            intent
+            for intent, _pattern in _CONVERSATION_PATTERNS
+            if intent in segment_intents
+        )
+    words = value.split()
+    order = {intent: index for index, (intent, _pattern) in enumerate(_CONVERSATION_PATTERNS)}
+    for cut in range(1, len(words)):
+        left = _phrase_intent(" ".join(words[:cut]))
+        right = _phrase_intent(" ".join(words[cut:]))
+        if left is not None and right is not None:
+            return left if order[left] < order[right] else right
+    return None
 
 
 def catalog_intent(question: str) -> CatalogIntent | None:

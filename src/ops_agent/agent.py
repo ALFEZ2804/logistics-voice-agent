@@ -124,6 +124,10 @@ def _build_session[TUserdata](
         stt=deepgram.STT(
             model="nova-3",
             language=voice.stt_language,
+            # En llamadas documentales se detecta el idioma hablado: si la persona
+            # habla español con la llamada en inglés (o al revés), forzar el idioma
+            # de la UI garabatea la transcripción y todo el turno se degrada.
+            detect_language=document,
             api_key=settings.deepgram_api_key.get_secret_value(),
         ),
         llm=anthropic.LLM(

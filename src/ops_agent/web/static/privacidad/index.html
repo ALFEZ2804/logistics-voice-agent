@@ -18,8 +18,9 @@
       your voice, Anthropic receives the question, the turn context and the retrieved
       fragments, and ElevenLabs receives the text it will speak. The application
       keeps the conversation and study state in the session.</p>
-    <p>The deployed library uses Supabase for the invited account, PDFs and their
-      indexes. OpenAI receives fragment and question text to build embeddings.
+    <p>The deployed library uses Supabase anonymous sessions (no email or password
+      is collected), PDFs and their indexes. OpenAI receives fragment and question
+      text to build embeddings.
       The demo on this machine stores the PDF and index in SQLite. The sample
       uses fictional PDFs.</p>
     <h2>Deletion and retention</h2>

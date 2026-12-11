@@ -5,7 +5,7 @@ Web, worker de voz y worker de ingesta se despliegan por separado.
 ## Orden
 
 1. Crear un proyecto Supabase de preview y aplicar todas las migraciones, incluida la del catálogo de llamada, antes de actualizar el worker de voz.
-2. Crear las cuentas invitadas desde Auth; el registro público está desactivado.
+2. Activar los inicios de sesión anónimos de Auth; el registro público por email está desactivado.
 3. Ejecutar `ops-agent-ingest seed-sample` y comprobar que las tres fichas están `ready`.
 4. Publicar ingesta con `uv run --no-sync ops-agent-ingest run`.
 5. Publicar el worker de voz con `uv run --no-sync ops-agent start` (dispatch `ops-documents`; el `--no-sync` evita reinstalar el grupo `dev` al arrancar el contenedor ya construido con `--no-dev`).

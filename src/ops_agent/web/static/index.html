@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=ops-redesign-20261211-2">
+  <link rel="stylesheet" href="/styles.css?v=ops-redesign-20261211-3">
 </head>
 <body>
   <div class="grain" aria-hidden="true"></div>
@@ -86,17 +86,14 @@
 
         <section id="auth" class="panel" hidden aria-labelledby="authTitle">
           <header class="panel__head">
-            <h2 id="authTitle">Sign in to your library</h2>
+            <h2 id="authTitle">Your private document library</h2>
           </header>
           <form id="login" class="form">
-            <label class="field">Email
-              <input name="email" type="email" autocomplete="username" required>
-            </label>
-            <label class="field">Password
-              <input name="password" type="password" autocomplete="current-password" required>
-            </label>
+            <p>No account needed: we create an anonymous session in this browser and
+              link your documents to it. Nothing personal is collected. Keep this
+              browser storage to find your documents again — clearing it loses access to them.</p>
             <p id="authStatus" class="status" role="status"></p>
-            <button class="btn btn--primary" type="submit">Open library</button>
+            <button class="btn btn--primary" type="submit">Continue anonymously</button>
           </form>
         </section>
 
@@ -250,6 +247,6 @@
   </div>
 
   <audio id="agentAudio" autoplay></audio>
-  <script type="module" src="/app.js?v=ops-redesign-20261211-2"></script>
+  <script type="module" src="/app.js?v=ops-redesign-20261211-3"></script>
 </body>
 </html>

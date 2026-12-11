@@ -295,13 +295,8 @@ $("login").onsubmit = (event) => {
   return busy(form.querySelector("button"), async () => {
     try {
       if (!state.supabase) throw new Error("Sign-in is not configured in this environment.");
-      const fields = new FormData(form);
-      const { error } = await state.supabase.auth.signInWithPassword({
-        email: fields.get("email"),
-        password: fields.get("password"),
-      });
-      if (error) throw new Error("Could not sign in. Check your guest account.");
-      form.reset();
+      const { error } = await state.supabase.auth.signInAnonymously();
+      if (error) throw new Error("Could not start an anonymous session. Please try again.");
       status("authStatus", "");
       await openLibrary();
     } catch (error) {
@@ -341,7 +336,7 @@ function showLibraryLogin() {
   $("options").hidden = true;
   $("auth").hidden = false;
   markSourceTab("library");
-  status("status", "Sign in with your guest account to open your private library.");
+  status("status", "Continue anonymously to open your private library. No account needed.");
   updateCallButton();
 }
 
@@ -362,7 +357,7 @@ $("logout").onclick = () => busy($("logout"), async () => {
     return;
   }
   showLibraryLogin();
-  $("login").elements.email.focus();
+  $("login").querySelector("button")?.focus();
 });
 
 /* ---------------- Documents ---------------- */
