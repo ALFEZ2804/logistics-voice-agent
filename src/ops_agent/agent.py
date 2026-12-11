@@ -128,6 +128,9 @@ def _build_session[TUserdata](
             # de la UI garabatea la transcripción y todo el turno se degrada.
             # Ojo: detect_language=True NO vale en streaming (el plugin lo rechaza).
             language="multi" if document else voice.stt_language,
+            # En multilingüe los finales de segmento pueden no llegar sin esto
+            # (verificado en logs de producción: el 2º turno nunca se finalizaba).
+            utterance_end_ms=1200 if document else None,
             api_key=settings.deepgram_api_key.get_secret_value(),
         ),
         llm=anthropic.LLM(
