@@ -13,6 +13,8 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 RUN adduser --disabled-password --gecos "" --uid 10001 appuser
 
 WORKDIR /app
+# /app nace de root: sin esto, appuser no puede crear .venv en el `uv sync` posterior.
+RUN chown appuser:appuser /app
 
 # Deps primero (capa cacheable): solo lockfile + manifiesto.
 COPY --chown=appuser:appuser pyproject.toml uv.lock README.md ./
