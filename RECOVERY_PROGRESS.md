@@ -10,10 +10,11 @@
 - Local settings resolve LiveKit URL/key/secret and all voice provider fields, but no complete Supabase credentials. Local mode uses SQLite.
 
 ## Verified local runtime
-- The effective `.env` defaults are `DOCUMENT_LOCAL_MODE=false`, `DOCUMENT_UPLOADS_ENABLED=false`, `DOCUMENT_CALLS_ENABLED=false` and dispatch `assistant-22db`; these values explain failures when launching without the README's terminal overrides. The running web/voice processes explicitly use local mode and `ops-documents-local`. All three sample PDFs exist on disk. Local SQLite requires no Supabase or ingestion worker.
+- The previous effective `.env` values were `DOCUMENT_LOCAL_MODE=false`, `DOCUMENT_UPLOADS_ENABLED=false`, `DOCUMENT_CALLS_ENABLED=false` and dispatch `assistant-22db`; these explain failures when launching without the README's terminal overrides. The ignored `.env` now persists `true` for the three flags and `ops-documents-local` for both processes; existing credentials and documents were preserved. All three sample PDFs exist on disk. Local SQLite requires no Supabase or ingestion worker.
+- Web and worker were restarted with the plain `uv run --no-sync` commands (no temporary environment overrides). `/api/config` reports library/calls/uploads enabled, `/api/sample` reports the three PDFs ready, and LiveKit registered `ops-documents-local` in EU West B.
 - Outside the command sandbox, web on `127.0.0.1:18010` returned 200 for `/`, `/api/config`, `/api/sample` and sample PDF. Config reported library/calls/sample calls available. Worker registered as `ops-documents-local` on LiveKit Agents 1.6.8. The command sandbox blocked localhost and LiveKit DNS; this was not an application failure.
 - An isolated disposable PDF passed reserve 201, upload 201/ready, list, preview 200 with matching bytes, call reservation 201 with token, sample call reservation 201, and deletion 202. Existing user PDFs were not touched.
-- One live audio test connected and received the greeting. STT correctly transcribed the English question, but the Spanish sample PDF yielded 0 retrieved chunks and a documented abstention; no citation. First response audio started 1120 ms after the question. A same-language English PDF was prepared, but automatic approval review rejected a second provider call; audio/citation acceptance remains unverified.
+- The first live audio test connected and received the greeting. STT correctly transcribed the English question, but the Spanish sample PDF yielded 0 retrieved chunks and a documented abstention; no citation. First response audio started 1120 ms after the question. Alberto later authorized necessary live tests. A second call with a same-language English PDF and question connected, heard the greeting, retrieved two chunks, produced the correct answer (fifteen days after delivery), emitted a page 2 citation and audio after 2725 ms. The disposable PDF was deleted. A third call transcribed `Can you hear me?`, emitted audio after 850 ms and the worker logged `Yes, I can hear you. What would you like to ask?`; the generic test script exited with an assertion because it requires a citation even for non-documentary acknowledgments. Interruption and subjective audio quality remain unverified.
 
 ## Confirmed defects and changes
 - P1: landing errors were written into the hidden workspace, so failed entry clicks appeared inert. Added a visible landing status.
@@ -29,7 +30,7 @@
 - The new Supabase database currently has 0 Auth users, documents, pages and Storage objects. `pgvector` 0.8.2 is installed; 17 public indexes and five document functions exist. All six application tables have RLS, no browser-role table grants, and the bucket is private. The public Auth settings endpoint reports `disable_signup=false`, contrary to the intended invite-only policy; this must be changed in the Dashboard before inviting testers. No private-library or ingestion runtime check has passed.
 - Vercel domain lookup and same-team CLI fallback both returned 403 for `rag-voice-agent.vercel.app`; do not reassign it without ownership evidence.
 - Auto-review rejected `vercel_web_fetch_vercel_url` because it may create a temporary authenticated share link. Actual public production API response was not retrieved through that tool.
-- Auto-review initially rejected the prepared Git commit because it did not treat the pasted request as explicit authorization under `AGENTS.md`; Alberto subsequently authorized commit, push and draft PR directly. He declined a second provider voice test, which remains pending.
+- Auto-review initially rejected the prepared Git commit because it did not treat the pasted request as explicit authorization under `AGENTS.md`; Alberto subsequently authorized commit, push and draft PR directly. A later request authorized necessary provider voice tests; the second test passed locally as recorded above.
 - No Railway CLI was found. LiveKit Cloud lists one deployed agent `assistant-22db` (`CA_i7FNSKT79H8u`), version `hwxYVrCKQRya`, status `Sleeping`, deployed 2026-12-07; its secrets listing is empty. Its compatibility with the current document flow is unverified. The local worker registration alone does not establish production readiness.
 
 ## Acceptance matrix
@@ -41,8 +42,8 @@
 | Disposable upload ready | PASS | BLOCKED |
 | Selection, preview, deletion | PASS (API; selection observed in UI) | BLOCKED |
 | Call starts, worker joins | PASS | BLOCKED |
-| Grounded answer with citation | BLOCKED (one wrong-language test abstained; second call rejected) | BLOCKED |
-| Natural acknowledgment | NOT TESTED | BLOCKED |
+| Grounded answer with citation | PASS (English PDF, correct answer, page 2 citation, audible track) | BLOCKED |
+| Natural acknowledgment | PASS (worker transcript and audio; generic citation assertion fails) | BLOCKED |
 | Repetition/context | NOT TESTED | BLOCKED |
 | Out-of-domain refusal | NOT TESTED (unmatched query abstained) | BLOCKED |
 | Spanish/English voice | NOT TESTED | BLOCKED |
@@ -54,4 +55,4 @@
 ## Next
 - Draft PR #4 is open from `codex/recovery-20261211`; its code change at `03973e6` passed GitHub Tests and its Vercel preview was `READY`. Documentation was updated at `9b099b1`. The PR is not merged and production still serves `0ded5f5`.
 - Alberto must sign in to the Supabase Dashboard so the server secret and Auth registration settings can be configured without sending credentials through chat. Then configure the remaining secrets in the appropriate hosts, seed the three sample PDFs, deploy ingesta and voz, redeploy web, and verify the actual production URL end to end. Resolve ownership of the desired Vercel hostname separately.
-- A second provider voice call and mobile visual check remain pending.
+- Interruption, subjective audio quality and mobile visual check remain pending. Alberto supplied an email for an invited Auth test account, but Dashboard authentication is still needed before the invite.

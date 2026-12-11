@@ -11,17 +11,13 @@ En PowerShell:
 ```powershell
 uv sync
 # Terminal web
-$env:DOCUMENT_LOCAL_MODE = 'true'
-$env:DOCUMENT_UPLOADS_ENABLED = 'true'
-$env:DOCUMENT_CALLS_ENABLED = 'true'
-$env:LIVEKIT_AGENT_NAME = 'ops-documents-local'
 uv run --no-sync uvicorn ops_agent.web.server:app --host 127.0.0.1 --port 8010
 
 # Terminal voz
-$env:DOCUMENT_LOCAL_MODE = 'true'
-$env:LIVEKIT_AGENT_NAME = 'ops-documents-local'
 uv run --no-sync ops-agent dev
 ```
+
+Para desarrollo local recurrente, configura una sola vez en el `.env` ignorado por Git `DOCUMENT_LOCAL_MODE=true`, `DOCUMENT_UPLOADS_ENABLED=true`, `DOCUMENT_CALLS_ENABLED=true` y `LIVEKIT_AGENT_NAME=ops-documents-local`. Conserva los valores `false` de `.env.example` para los despliegues. La web y el worker cargan el mismo `.env` desde la raíz del repositorio.
 
 Abre [la web local](http://127.0.0.1:8010). En **Usar mis documentos**, selecciona o arrastra uno o varios PDF. La subida empieza al instante y cada fila indica cuándo el documento está disponible. Los fallos temporales ofrecen reintento. Para un PDF inválido, corrige el archivo y vuelve a seleccionarlo. Elige los documentos y el idioma e inicia la llamada. Prueba «¿Qué documentos tienes?», «¿De qué van?» y «Resume el documento llamado X». Desde el ejemplo de logística puedes preguntar cuántos intentos hace Rutas del Prado y abrir la página citada.
 
