@@ -45,7 +45,16 @@ async def _ingest(store: SupabaseLibrary, embeddings: OpenAIEmbeddings, lease: L
                 lease.sample_sha256 and hashlib.sha256(pdf).hexdigest() != lease.sample_sha256
             ):
                 raise IngestionFailureError("invalid_pdf", "El archivo no coincide con la reserva.")
-            extracted = await extract_in_subprocess(pdf)
+            try:
+                extracted = await extract_in_subprocess(pdf)
+            except IngestionFailureError as exc:
+                if exc.code != "invalid_pdf":
+                    raise
+                # En runtimes serverless (Vercel) el spawn del subproceso puede no estar
+                # disponible y se traduce en invalid_pdf; la extracción en hilo reproduce
+                # el mismo error si el PDF es realmente inválido. Los límites de tamaño
+                # ya se aplicaron sobre el payload descargado.
+                extracted = await asyncio.to_thread(extract_pdf, pdf)
             chunks = chunk_document(extracted.pages, doc_id=lease.id)
             vectors = await embeddings.embed([chunk.text for chunk in chunks])
             by_page: dict[int, list[dict[str, object]]] = {}
