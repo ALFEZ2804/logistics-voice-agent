@@ -130,8 +130,6 @@ class DocumentSettings(LiveKitSettings):
     openai_api_key: SecretStr | None = None
     document_calls_enabled: bool = False
     document_uploads_enabled: bool = False
-    document_local_mode: bool = False
-    document_local_db: str = "work/documents.sqlite3"
     document_ip_hmac_secret: SecretStr | None = None
 
     @field_validator(

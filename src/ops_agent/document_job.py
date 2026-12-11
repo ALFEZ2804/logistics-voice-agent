@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 from collections.abc import Callable
 from time import monotonic
 from typing import Literal
@@ -17,7 +16,6 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from .config import DocumentSettings
 from .document_voice_agent import CITATIONS_TOPIC, DocumentVoiceAgent
 from .library_store import SupabaseLibrary
-from .local_document_store import LocalDocumentStore
 from .logging import get_logger
 from .models import DocumentError, EvidenceChunk, Language
 from .observability import MetricsReporter
@@ -46,11 +44,7 @@ async def run_document_job(
         return
 
     client = httpx.AsyncClient(timeout=httpx.Timeout(12, connect=3))
-    store = (
-        LocalDocumentStore(config.document_local_db)
-        if config.document_local_mode
-        else SupabaseLibrary(config, client)
-    )
+    store = SupabaseLibrary(config, client)
     started = monotonic()
     try:
         claim = await store.claim(ctx.room.name, dispatch.call_id)
@@ -60,7 +54,7 @@ async def run_document_job(
             return
         async with asyncio.timeout(25):
             await ctx.wait_for_participant(identity=claim.identity)
-    except (TimeoutError, DocumentError, sqlite3.Error):
+    except (TimeoutError, DocumentError):
         await client.aclose()
         ctx.shutdown(reason="document session unavailable")
         return
@@ -76,60 +70,22 @@ async def run_document_job(
         await client.aclose()
         raise
 
-    if isinstance(store, LocalDocumentStore):
-        local_store = store
+    embeddings = (
+        OpenAIEmbeddings(config.openai_api_key.get_secret_value(), client)
+        if config.openai_api_key
+        else None
+    )
+    retrieve = HybridRetriever(store, embeddings, ctx.room.name, dispatch.call_id).search
 
-        async def retrieve_local(query: str) -> list[EvidenceChunk]:
-            try:
-                return await local_store.search(ctx.room.name, dispatch.call_id, query)
-            except sqlite3.Error as exc:
-                raise DocumentError(
-                    "library_unavailable", "Biblioteca no disponible.", 503
-                ) from exc
+    async def overview() -> list[EvidenceChunk]:
+        return await store.overview(ctx.room.name, dispatch.call_id)
 
-        async def overview_local() -> list[EvidenceChunk]:
-            try:
-                return await local_store.overview(ctx.room.name, dispatch.call_id)
-            except sqlite3.Error as exc:
-                raise DocumentError(
-                    "library_unavailable", "Biblioteca no disponible.", 503
-                ) from exc
-
-        async def retrieve_document_local(
-            document_id: UUID, query: str, page: int | None
-        ) -> list[EvidenceChunk]:
-            try:
-                return await local_store.search_document(
-                    ctx.room.name, dispatch.call_id, document_id, query, page
-                )
-            except sqlite3.Error as exc:
-                raise DocumentError(
-                    "library_unavailable", "Biblioteca no disponible.", 503
-                ) from exc
-
-        retrieve, overview = retrieve_local, overview_local
-        retrieve_document = retrieve_document_local
-    else:
-        embeddings = (
-            OpenAIEmbeddings(config.openai_api_key.get_secret_value(), client)
-            if config.openai_api_key
-            else None
+    async def retrieve_document(
+        document_id: UUID, query: str, page: int | None
+    ) -> list[EvidenceChunk]:
+        return await store.search_document(
+            ctx.room.name, dispatch.call_id, document_id, query, page
         )
-        retrieve = HybridRetriever(store, embeddings, ctx.room.name, dispatch.call_id).search
-
-        async def overview_supabase() -> list[EvidenceChunk]:
-            return await store.overview(ctx.room.name, dispatch.call_id)
-
-        overview = overview_supabase
-
-        async def retrieve_document_supabase(
-            document_id: UUID, query: str, page: int | None
-        ) -> list[EvidenceChunk]:
-            return await store.search_document(
-                ctx.room.name, dispatch.call_id, document_id, query, page
-            )
-
-        retrieve_document = retrieve_document_supabase
 
     async def citations(payload: str) -> None:
         await ctx.room.local_participant.send_text(

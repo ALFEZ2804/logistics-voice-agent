@@ -7,7 +7,6 @@ const API_MESSAGES = {
   storage_quota: "Storage is full. Free up space or check your plan.",
   storage_too_large: "The file exceeds the storage limit. Reduce the PDF size.",
   unauthorized: "Your session has expired. Sign in again to continue.",
-  local_only: "This workspace is available only on this computer. Open it at localhost.",
   uploads_disabled: "Document uploads are unavailable in this workspace.",
   calls_disabled: "Voice conversations are unavailable in this workspace.",
   call_unavailable: "The voice service is unavailable. Please try again later.",
@@ -485,7 +484,7 @@ function renderError(error) {
   mark.className = "empty__mark";
   mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>';
   const title = document.createElement("h3");
-  title.textContent = error.code === "library_unavailable" || error.code === "local_only"
+  title.textContent = error.code === "library_unavailable"
     ? "Library setup required"
     : "Could not load the library";
   const text = document.createElement("p");

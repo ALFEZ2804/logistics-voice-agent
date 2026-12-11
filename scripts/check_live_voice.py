@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -21,7 +22,15 @@ async def check(
 ) -> None:
     doc_id = str(uuid4())
     pdf = await asyncio.to_thread(pdf_path.read_bytes)
-    async with httpx.AsyncClient(base_url=base_url, timeout=30, trust_env=False) as client:
+    # La biblioteca exige sesión de invitado también en local: pasa el access token
+    # de una cuenta invitada en LIBRARY_ACCESS_TOKEN (nunca lo imprimas).
+    token = os.environ.get("LIBRARY_ACCESS_TOKEN")
+    if not token:
+        raise SystemExit("Falta LIBRARY_ACCESS_TOKEN (cuenta invitada) en el entorno.")
+    headers = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient(
+        base_url=base_url, timeout=30, trust_env=False, headers=headers
+    ) as client:
         reserve = await client.post(
             "/api/documents",
             json={

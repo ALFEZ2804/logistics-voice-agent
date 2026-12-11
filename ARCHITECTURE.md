@@ -10,6 +10,6 @@ La web FastAPI (`web/server.py`) reserva la selección documental y entrega un t
 
 ## Datos y procesos
 
-Supabase Auth, REST, Storage y PostgreSQL con pgvector guardan la biblioteca privada. `library_store.py` aplica el ámbito de llamada y usuario. `ingestion.py` extrae y vectoriza PDFs fuera del proceso de voz. El modo local usa SQLite (`local_document_store.py`) y BM25L; los ejemplos son ficticios. La consola logística usa `data/docs/` y `data/shipments.json`.
+Supabase Auth, REST, Storage y PostgreSQL con pgvector guardan la biblioteca privada. `library_store.py` aplica el ámbito de llamada y usuario. `ingestion.py` extrae y vectoriza PDFs fuera del proceso de voz. Desarrollo y producción comparten este backend (sin modo local alternativo); los ejemplos son ficticios. La consola logística usa `data/docs/` y `data/shipments.json`.
 
 Web, worker de voz y worker de ingesta se ejecutan por separado, con el mismo nombre de dispatch y configuración de almacenamiento donde corresponda. Ninguna clave se entrega al navegador salvo la publicable de Supabase. Los archivos privados y las filas se autorizan por cuenta; los documentos privados caducan a los 30 días.

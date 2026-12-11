@@ -15,6 +15,7 @@ tools las leen vía `RunContext[AgentDeps]`.
 from __future__ import annotations
 
 import asyncio
+import sys
 
 import httpx
 from dotenv import load_dotenv
@@ -30,7 +31,7 @@ from livekit.agents import (
 from livekit.agents.types import NOT_GIVEN
 from livekit.plugins import anthropic, deepgram, elevenlabs
 
-from .config import DocumentSettings, LiveKitSettings, Settings
+from .config import LiveKitSettings, Settings
 from .deps import AgentDeps
 from .logging import configure_logging, get_logger
 from .models import Language
@@ -213,10 +214,10 @@ def main() -> None:
     load_dotenv()
     settings = LiveKitSettings()
     options = WorkerOptions(entrypoint_fnc=entrypoint, agent_name=settings.livekit_agent_name)
-    if DocumentSettings().document_local_mode:
+    if "dev" in sys.argv:
         # En `dev` el pool arranca con 0 procesos calientes: el primer job paga el arranque
-        # completo y en una máquina cargada supera el timeout del navegador. En producción
-        # el valor por defecto ya es 4.
+        # completo y en una máquina cargada supera el timeout del navegador. En `start`
+        # (producción) se mantiene el valor por defecto del SDK.
         options.num_idle_processes = 1
     cli.run_app(options)
 

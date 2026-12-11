@@ -5,7 +5,6 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 import pytest_asyncio
-from pydantic import SecretStr
 
 from ops_agent.config import DocumentSettings
 from ops_agent.rag.documents import DocumentPage, chunk_document
@@ -31,7 +30,6 @@ def test_long_word_after_a_space_does_not_exhaust_chunk_limit() -> None:
 async def client() -> AsyncIterator[httpx.AsyncClient]:
     settings = DocumentSettings(
         _env_file=None,
-        document_local_mode=False,
         document_uploads_enabled=False,
         document_calls_enabled=False,
     )  # type: ignore[call-arg]
@@ -81,31 +79,6 @@ async def test_upload_limits_are_served_from_backend(client: httpx.AsyncClient) 
         "max_extracted_chars": 160_000,
         "max_document_chunks": 512,
     }
-
-
-@pytest.mark.asyncio
-async def test_vercel_never_advertises_local_storage(
-    monkeypatch: pytest.MonkeyPatch, client: httpx.AsyncClient
-) -> None:
-    monkeypatch.setenv("VERCEL", "1")
-    settings = DocumentSettings(
-        _env_file=None,  # type: ignore[call-arg]
-        document_local_mode=True,
-        document_uploads_enabled=True,
-        document_calls_enabled=True,
-        supabase_url="https://example.supabase.co",
-        supabase_publishable_key="test-public",
-        supabase_secret_key=SecretStr("test-secret"),
-        livekit_url="wss://example.livekit.cloud",
-        livekit_api_key=SecretStr("test-key"),
-        livekit_api_secret=SecretStr("test-secret"),
-    )
-    app.dependency_overrides[get_document_settings] = lambda: settings
-    config = (await client.get("/api/config")).json()
-    assert config["library_available"] is False
-    assert config["uploads_enabled"] is False
-    assert config["calls_enabled"] is False
-    assert config["calls_error_code"] == "library_unavailable"
 
 
 @pytest.mark.asyncio

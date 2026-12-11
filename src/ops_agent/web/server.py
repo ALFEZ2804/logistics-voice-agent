@@ -8,7 +8,6 @@ import ipaddress
 import json
 import os
 import secrets
-import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -19,21 +18,15 @@ from uuid import UUID
 
 import httpx
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from livekit import api
 from pydantic import BaseModel, ValidationError
 
 from ..config import DocumentSettings
 from ..library_store import SupabaseLibrary
-from ..local_document_store import LOCAL_OWNER, LocalDocumentStore
 from ..models import CallRequest, CallSource, DocumentError, DocumentReservation
-from ..pdf_extract import (
-    MAX_EXTRACTED_CHARS,
-    MAX_PDF_BYTES,
-    MAX_PDF_PAGES,
-    IngestionFailureError,
-)
+from ..pdf_extract import MAX_EXTRACTED_CHARS, MAX_PDF_BYTES, MAX_PDF_PAGES
 from ..rag.documents import MAX_DOCUMENT_CHUNKS
 from ..sample_corpus import sample_manifest
 
@@ -62,31 +55,15 @@ def get_document_settings() -> DocumentSettings:
 
 
 Config = Annotated[DocumentSettings, Depends(get_document_settings)]
-Store = LocalDocumentStore | SupabaseLibrary
 
 
-def _is_local(request: Request) -> bool:
-    host = request.url.hostname
-    origin = request.headers.get("origin")
-    return (
-        host in ("127.0.0.1", "localhost", "::1")
-        and request.client is not None
-        and request.client.host in ("127.0.0.1", "::1")
-        and (not origin or origin == f"{request.url.scheme}://{request.url.netloc}")
-    )
-
-
-def get_backend(request: Request, settings: Config) -> Store:
-    if settings.document_local_mode:
-        if os.environ.get("VERCEL") == "1" or not _is_local(request):
-            raise DocumentError("local_only", "El modo local solo admite conexiones locales.", 403)
-        return LocalDocumentStore(settings.document_local_db)
+def get_backend(request: Request, settings: Config) -> SupabaseLibrary:
     if not settings.supabase_url or not settings.supabase_secret_key:
         raise DocumentError("library_unavailable", "La biblioteca no está configurada.", 503)
     return SupabaseLibrary(settings, request.app.state.http_client)
 
 
-Backend = Annotated[Store, Depends(get_backend)]
+Backend = Annotated[SupabaseLibrary, Depends(get_backend)]
 
 
 def _response(value: object, status: int = 200) -> JSONResponse:
@@ -99,12 +76,6 @@ async def document_error(_request: Request, error: DocumentError) -> JSONRespons
     if error.retry_after is not None:
         response.headers["Retry-After"] = str(error.retry_after)
     return response
-
-
-@app.exception_handler(sqlite3.Error)
-async def local_storage_unavailable(request: Request, _error: sqlite3.Error) -> JSONResponse:
-    error = DocumentError("library_unavailable", "La biblioteca local no está disponible.", 503)
-    return await document_error(request, error)
 
 
 async def _body(request: Request, content_type: str, limit: int) -> bytes:
@@ -128,9 +99,7 @@ async def _model[T: BaseModel](request: Request, model: type[T]) -> T:
         ) from None
 
 
-async def _owner(request: Request, store: Store) -> UUID:
-    if isinstance(store, LocalDocumentStore):
-        return LOCAL_OWNER
+async def _owner(request: Request, store: SupabaseLibrary) -> UUID:
     return await store.authenticate(request.headers.get("authorization"))
 
 
@@ -156,11 +125,9 @@ def _scope(request: Request, settings: DocumentSettings, source: CallSource) -> 
 
 @app.get("/api/config")
 async def config(request: Request, settings: Config) -> JSONResponse:
-    local = settings.document_local_mode and _is_local(request) and os.environ.get("VERCEL") != "1"
-    supabase_store_available = bool(
+    library_available = bool(
         settings.supabase_url and settings.supabase_publishable_key and settings.supabase_secret_key
     )
-    library_available = local or (not settings.document_local_mode and supabase_store_available)
     calls_error_code = (
         "calls_disabled"
         if not settings.document_calls_enabled
@@ -177,13 +144,13 @@ async def config(request: Request, settings: Config) -> JSONResponse:
     )
     calls_enabled = calls_error_code is None
     sample_calls_error_code = calls_error_code or (
-        None if local or settings.document_ip_hmac_secret else "sample_scope_unavailable"
+        None if settings.document_ip_hmac_secret else "sample_scope_unavailable"
     )
     sample_calls_enabled = sample_calls_error_code is None
     return _response(
         {
-            "supabase_url": None if local else settings.supabase_url,
-            "supabase_publishable_key": None if local else settings.supabase_publishable_key,
+            "supabase_url": settings.supabase_url,
+            "supabase_publishable_key": settings.supabase_publishable_key,
             "library_available": library_available,
             "calls_enabled": calls_enabled,
             "calls_error_code": calls_error_code,
@@ -235,28 +202,6 @@ async def reserve_document(request: Request, settings: Config) -> JSONResponse:
     return _response(await store.reserve(await _owner(request, store), item), 201)
 
 
-@app.post("/api/documents/{doc_id}/upload")
-async def upload_document(
-    doc_id: UUID, request: Request, settings: Config, store: Backend
-) -> JSONResponse:
-    if not isinstance(store, LocalDocumentStore):
-        raise DocumentError("document_not_found", "Ruta no disponible.", 404)
-    if not settings.document_uploads_enabled:
-        raise DocumentError("uploads_disabled", "Las subidas están desactivadas.", 503)
-    pdf = await _body(request, "application/pdf", MAX_PDF_BYTES)
-    try:
-        result = await store.upload(LOCAL_OWNER, doc_id, pdf)
-    except IngestionFailureError as exc:
-        raise DocumentError(
-            exc.code,
-            str(exc),
-            503
-            if exc.code in ("ingestion_unavailable", "processing_timeout", "provider_unavailable")
-            else 422,
-        ) from exc
-    return _response(result, 201)
-
-
 @app.get("/api/documents")
 async def list_documents(request: Request, store: Backend) -> JSONResponse:
     return _response({"documents": await store.list_documents(await _owner(request, store))})
@@ -272,16 +217,6 @@ async def complete(
     doc_id: UUID, request: Request, settings: Config, store: Backend
 ) -> JSONResponse:
     owner = await _owner(request, store)
-    if isinstance(store, LocalDocumentStore):
-        result = await store.get_document(owner, doc_id)
-        if result["status"] != "ready":
-            code = "upload_missing" if settings.document_uploads_enabled else "uploads_disabled"
-            raise DocumentError(
-                code,
-                "El archivo subido aún no está disponible.",
-                409 if settings.document_uploads_enabled else 503,
-            )
-        return _response({"id": str(doc_id), "status": "ready"}, 202)
     return _response(
         await store.complete(owner, doc_id, uploads_enabled=settings.document_uploads_enabled), 202
     )
@@ -290,43 +225,19 @@ async def complete(
 @app.post("/api/documents/{doc_id}/retry")
 async def retry(doc_id: UUID, request: Request, store: Backend) -> JSONResponse:
     owner = await _owner(request, store)
-    if isinstance(store, LocalDocumentStore):
-        await store.get_document(owner, doc_id)
-        raise DocumentError("retry_unavailable", "Vuelve a seleccionar el PDF.", 409)
     return _response(await store.change(owner, doc_id, "retry"), 202)
 
 
 @app.delete("/api/documents/{doc_id}")
 async def delete(doc_id: UUID, request: Request, store: Backend) -> JSONResponse:
     owner = await _owner(request, store)
-    if isinstance(store, LocalDocumentStore):
-        await store.delete(owner, doc_id)
-        return _response({"id": str(doc_id), "status": "deleting"}, 202)
     return _response(await store.change(owner, doc_id, "delete"), 202)
 
 
 @app.get("/api/documents/{doc_id}/file")
 async def file(doc_id: UUID, request: Request, store: Backend) -> JSONResponse:
     owner = await _owner(request, store)
-    if isinstance(store, LocalDocumentStore):
-        await store.file(owner, doc_id)
-        return _response({"url": f"/api/documents/{doc_id}/local-file"})
     return _response({"url": await store.sign_file(owner, doc_id)})
-
-
-@app.get("/api/documents/{doc_id}/local-file")
-async def local_file(doc_id: UUID, store: Backend) -> Response:
-    if not isinstance(store, LocalDocumentStore):
-        raise DocumentError("document_not_found", "No se encuentra el documento.", 404)
-    pdf = await store.file(LOCAL_OWNER, doc_id)
-    return Response(
-        pdf,
-        media_type="application/pdf",
-        headers={
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
 
 
 @app.post("/api/calls")
@@ -340,11 +251,8 @@ async def create_call(request: Request, settings: Config) -> JSONResponse:
     store = get_backend(request, settings)
     owner = await _owner(request, store) if call.source == CallSource.LIBRARY else None
     room, identity = f"web-docs-{secrets.token_hex(16)}", f"visitor-{secrets.token_hex(16)}"
-    if isinstance(store, LocalDocumentStore):
-        call_id = await store.create_call(owner, call, room, identity)
-    else:
-        scope = _scope(request, settings, call.source)
-        call_id = await store.create_call(owner, call, room, identity, scope)
+    scope = _scope(request, settings, call.source)
+    call_id = await store.create_call(owner, call, room, identity, scope)
     token = (
         api.AccessToken(key.get_secret_value(), secret.get_secret_value())
         .with_identity(identity)

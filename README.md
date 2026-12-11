@@ -4,12 +4,21 @@
 
 Agente de voz para conversar con PDFs con texto seleccionable. Puedes probar tres documentos ficticios sin cuenta o, en un entorno con subidas habilitadas, entrar con una cuenta invitada y consultar tu biblioteca. La consola histórica de logística usa los Markdown y envíos locales.
 
-## Prueba rápida en este equipo
+## Desarrollo local (el mismo modo que producción)
 
-En PowerShell:
+No hay modo local alternativo: en desarrollo se usa el mismo backend Supabase, la misma ingesta y el mismo worker de voz que en producción, para que lo probado en local sea lo que se despliega.
+
+Configura en el `.env` ignorado por Git las mismas variables que en producción (nombres en `.env.example`): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `OPENAI_API_KEY`, `DOCUMENT_IP_HMAC_SECRET`, los proveedores de voz (`ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY`, `ELEVENLABS_*`), `DOCUMENT_CALLS_ENABLED=true`, `DOCUMENT_UPLOADS_ENABLED=true` y el mismo `LIVEKIT_AGENT_NAME` en web y worker. La web y el worker cargan el mismo `.env` desde la raíz del repositorio.
+
+Con las migraciones aplicadas en el proyecto Supabase, siembra la demo una vez y arranca los tres procesos en PowerShell:
 
 ```powershell
 uv sync
+uv run --no-sync ops-agent-ingest seed-sample
+
+# Terminal ingesta (procesa las subidas privadas)
+uv run --no-sync ops-agent-ingest run
+
 # Terminal web
 uv run --no-sync uvicorn ops_agent.web.server:app --host 127.0.0.1 --port 8010
 
@@ -17,15 +26,13 @@ uv run --no-sync uvicorn ops_agent.web.server:app --host 127.0.0.1 --port 8010
 uv run --no-sync ops-agent dev
 ```
 
-Para desarrollo local recurrente, configura una sola vez en el `.env` ignorado por Git `DOCUMENT_LOCAL_MODE=true`, `DOCUMENT_UPLOADS_ENABLED=true`, `DOCUMENT_CALLS_ENABLED=true` y `LIVEKIT_AGENT_NAME=ops-documents-local`. Conserva los valores `false` de `.env.example` para los despliegues. La web y el worker cargan el mismo `.env` desde la raíz del repositorio.
+Abre [la web local](http://127.0.0.1:8010). Desde el ejemplo de logística puedes preguntar cuántos intentos hace Rutas del Prado y abrir la página citada. Para la biblioteca privada entra con una cuenta invitada de Supabase Auth: en **Usar mis documentos**, selecciona o arrastra uno o varios PDF; la ingesta los procesa y cada fila indica cuándo están disponibles para preguntar. Los fallos temporales ofrecen reintento; para un PDF inválido, corrige el archivo y vuelve a seleccionarlo.
 
-Abre [la web local](http://127.0.0.1:8010). En **Usar mis documentos**, selecciona o arrastra uno o varios PDF. La subida empieza al instante y cada fila indica cuándo el documento está disponible. Los fallos temporales ofrecen reintento. Para un PDF inválido, corrige el archivo y vuelve a seleccionarlo. Elige los documentos y el idioma e inicia la llamada. Prueba «¿Qué documentos tienes?», «¿De qué van?» y «Resume el documento llamado X». Desde el ejemplo de logística puedes preguntar cuántos intentos hace Rutas del Prado y abrir la página citada.
-
-Ambos procesos usan la raíz del repo y la misma SQLite en `work/documents.sqlite3`. Este modo admite solo loopback y usa BM25L como recuperación primaria, con un respaldo semántico multilingüe local (fastembed) cuando la pregunta no comparte vocabulario con el PDF (p. ej. pregunta en inglés sobre un PDF en español); si ese modelo no está disponible, el agente se abstiene en vez de fallar. La voz requiere LiveKit, Deepgram, Anthropic y ElevenLabs. Consulta `.env.example` para los nombres. Si el navegador se conecta y no llega el saludo, comprueba el nombre de dispatch en ambas terminales y que el worker se registró en el mismo proyecto LiveKit.
+La recuperación es la híbrida de producción (embeddings de OpenAI + ranking en SQL; funciona entre idiomas, p. ej. pregunta en inglés sobre un PDF en español). La voz requiere LiveKit, Deepgram, Anthropic y ElevenLabs. Si el navegador se conecta y no llega el saludo, comprueba el nombre de dispatch en ambas terminales y que el worker se registró en el mismo proyecto LiveKit.
 
 Gotchas de entorno (aprendidos en la recuperación de 2026-12-11):
 
-- En local solo debe quedar un servidor web en el puerto 8010. Servidores viejos en el 3000 sirven código anterior y simulan una caída que no existe; ciérralos antes de depurar.
+- En local solo debe quedar un servidor web (el puerto que elijas, normalmente 8010). Servidores viejos en otros puertos sirven código anterior y simulan una caída que no existe; ciérralos antes de depurar.
 - El enlace `.vercel` del repo debe apuntar al proyecto `rag-voice-agent`; enlazar el proyecto antiguo despliega en el sitio equivocado sin error visible.
 - Cambiar variables de entorno en Vercel no surte efecto hasta redesplegar: el despliegue captura la configuración al construirse.
 - Al tocar JS o CSS de `web/static`, sube el sufijo `?v=` de `index.html`; sin eso, el navegador conserva el bundle anterior (y `/api/config` se cachea durante la vida de la pestaña).
@@ -65,7 +72,7 @@ uv run --no-sync mypy --no-incremental
 git diff --check
 ```
 
-La orden de pytest anterior excluye las evals con Anthropic y verifica el ciclo de subida, reserva, búsqueda y borrado en SQLite y los turnos documentales reproducibles. La comprobación de audio, opcional y con proveedores reales, se ejecuta con `uv run --no-sync python scripts/check_live_voice.py <pdf> <pregunta.wav> --language es`. Repite con `--language en` para inglés. Usa un WAV PCM16 mono a 16 kHz y un PDF de prueba con la respuesta en la página dos. Para comprobar la búsqueda léxica de SQLite, graba la pregunta en el idioma del PDF.
+La orden de pytest anterior excluye las evals con Anthropic y verifica el ciclo de subida, reserva, búsqueda y borrado en SQLite y los turnos documentales reproducibles. La comprobación de audio, opcional y con proveedores reales, se ejecuta con `uv run --no-sync python scripts/check_live_voice.py <pdf> <pregunta.wav> --language es`. Repite con `--language en` para inglés. Usa un WAV PCM16 mono a 16 kHz y un PDF de prueba con la respuesta en la página dos. La biblioteca exige sesión: exporta antes un access token de cuenta invitada en `LIBRARY_ACCESS_TOKEN`.
 
 Con el stack desechable local arrancado, `supabase test db` comprueba RLS, permisos de RPC,
 leases, aislamiento y caducidad. `uv run --no-sync python scripts/check_local_supabase.py`

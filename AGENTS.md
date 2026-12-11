@@ -6,11 +6,11 @@ Agente de voz documental genérico. La web ofrece un ejemplo de logística ficti
 
 ## Stack y estructura
 
-Python 3.12, `uv`, LiveKit Agents 1.6.8, FastAPI, Supabase REST/Auth/Storage, PostgreSQL con `pgvector`, `httpx`, BM25L y `pypdf`. El modo local usa SQLite. `agent.py` arranca voz y `document_job.py` vincula la llamada al participante. `document_queries.py` interpreta referencias al catálogo y `document_voice_agent.py` valida turnos y citas. `library_store.py` encapsula Supabase, `ingestion.py` prepara el índice y `pdf_extract.py` extrae el texto en un proceso aislado. `web/` sirve API y estáticos, `supabase/migrations/` versiona SQL y `data/sample-logistics/` contiene fuentes ficticias.
+Python 3.12, `uv`, LiveKit Agents 1.6.8, FastAPI, Supabase REST/Auth/Storage, PostgreSQL con `pgvector`, `httpx`, BM25L y `pypdf`. No hay modo local alternativo: desarrollo y producción comparten el backend Supabase. `agent.py` arranca voz y `document_job.py` vincula la llamada al participante. `document_queries.py` interpreta referencias al catálogo y `document_voice_agent.py` valida turnos y citas. `library_store.py` encapsula Supabase, `ingestion.py` prepara el índice y `pdf_extract.py` extrae el texto en un proceso aislado. `web/` sirve API y estáticos, `supabase/migrations/` versiona SQL y `data/sample-logistics/` contiene fuentes ficticias.
 
 ## Comandos
 
-Usa PowerShell y los comandos de `README.md`. El modo local corre en dos terminales, web y voz, con igual ruta SQLite y nombre de dispatch. El modo Supabase añade el proceso de ingesta, requiere Docker en desarrollo y usa cuentas invitadas. Para verificar ambos recorridos, prueba el ejemplo público y luego sube un PDF ficticio, comprueba `ready` y verifica que una cita abre la página de ese PDF. La suite offline excluye las evals de Anthropic tal como indica el README.
+Usa PowerShell y los comandos de `README.md`. Web, ingesta y voz corren en tres terminales con igual nombre de dispatch; la ingesta requiere el proyecto Supabase sembrado (`seed-sample`) y usa cuentas invitadas. Para verificar el recorrido, prueba el ejemplo público y luego sube un PDF ficticio, comprueba `ready` y verifica que una cita abre la página de ese PDF. La suite offline excluye las evals de Anthropic tal como indica el README.
 
 ## Permisos y gotchas
 
