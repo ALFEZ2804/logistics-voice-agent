@@ -9,8 +9,12 @@ import pytest
 from livekit import api
 from pydantic import SecretStr
 
+from ops_agent import local_document_store as local_store_module
 from ops_agent.config import DocumentSettings
 from ops_agent.local_document_store import LocalDocumentStore
+from ops_agent.models import CallRequest, CallSource, Language, StudyMode
+from ops_agent.rag.index import Chunk
+from ops_agent.rag.retriever import EmbeddingRetriever, RetrievedChunk
 from ops_agent.sample_corpus import EXAMPLES
 from ops_agent.web.server import app, get_document_settings
 
@@ -111,3 +115,90 @@ async def test_upload_to_claim_search_and_delete(tmp_path: Path) -> None:
     finally:
         app.dependency_overrides.clear()
 
+
+class _FakeEmbeddingRetriever:
+    """Sustituto determinista: devuelve el chunk de devoluciones p.2 ante la pregunta EN."""
+
+    min_score = 0.20
+
+    def __init__(self, chunks: list[Chunk]) -> None:
+        self._chunks = chunks
+
+    def search(self, query: str, k: int = 3) -> list[RetrievedChunk]:
+        if "deadline" in query.lower() and "return" in query.lower():
+            hits = [
+                RetrievedChunk(doc_id=c.doc_id, text=c.text, score=0.9, page=c.page)
+                for c in self._chunks
+                if c.page == 2 and "devolucion" in c.text.lower()
+            ]
+            return hits[:k]
+        return []
+
+
+class _BrokenEmbeddingRetriever:
+    min_score = 0.20
+
+    def __init__(self, chunks: list[Chunk]) -> None:
+        raise RuntimeError("modelo no disponible en este entorno de prueba")
+
+
+async def _claimed_sample_store(tmp_path: Path) -> tuple[LocalDocumentStore, UUID]:
+    store = LocalDocumentStore(str(tmp_path / "sample.sqlite3"))
+    call_id = await store.create_call(
+        None,
+        CallRequest(source=CallSource.SAMPLE, mode=StudyMode.ASK, language=Language.EN),
+        "room-fallback-test",
+        "visitor",
+    )
+    assert await store.claim("room-fallback-test", call_id) is not None
+    return store, call_id
+
+
+@pytest.mark.asyncio
+async def test_search_falls_back_to_embeddings_when_bm25_misses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(local_store_module, "EmbeddingRetriever", _FakeEmbeddingRetriever)
+    store, call_id = await _claimed_sample_store(tmp_path)
+    hits = await store.search(
+        "room-fallback-test", call_id, "What is the deadline for requesting a return?"
+    )
+    assert hits, "sin solape léxico debe rescatar la búsqueda semántica"
+    assert any(
+        hit.sample_key == "devoluciones.pdf" and hit.page == 2 and hit.semantic_score > 0
+        for hit in hits
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_abstains_when_embedding_model_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(local_store_module, "EmbeddingRetriever", _BrokenEmbeddingRetriever)
+    store, call_id = await _claimed_sample_store(tmp_path)
+    assert (
+        await store.search(
+            "room-fallback-test", call_id, "What is the deadline for requesting a return?"
+        )
+        == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_sample_search_cross_language_with_real_model(tmp_path: Path) -> None:
+    try:
+        EmbeddingRetriever([Chunk(doc_id="probe", heading="h", text="contenido de prueba")])
+    except Exception as exc:  # modelo no descargado/sin red: CI no debe pagar la descarga
+        pytest.skip(f"modelo de embeddings no disponible offline: {exc}")
+    store, call_id = await _claimed_sample_store(tmp_path)
+    english = await store.search(
+        "room-fallback-test", call_id, "What is the deadline for requesting a return?"
+    )
+    assert any(hit.sample_key == "devoluciones.pdf" and hit.page == 2 for hit in english)
+    assert (
+        await store.search("room-fallback-test", call_id, "What is the capital of France?") == []
+    )
+    spanish = await store.search(
+        "room-fallback-test", call_id, "¿Cuál es el plazo para solicitar una devolución?"
+    )
+    assert spanish and spanish[0].page == 2 and spanish[0].lexical_score > 0

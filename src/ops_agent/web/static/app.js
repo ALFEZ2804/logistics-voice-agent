@@ -55,7 +55,7 @@ function userError(error) {
 
 const state = {
   source: null,
-  language: "es",
+  language: "en",
   documents: [],
   selected: new Set(),
   known: new Set(),
@@ -1481,5 +1481,5 @@ $("callPanel").addEventListener("keydown", (event) => {
 });
 window.addEventListener("pagehide", () => { void endCall(); });
 
-setLanguage("es");
+setLanguage("en");
 updateCallButton();

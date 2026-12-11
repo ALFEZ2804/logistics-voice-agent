@@ -105,6 +105,11 @@ Al comparar especifica qué dice cada fuente. Distingue lo que recogen los archi
 explicación general. Cuando falte evidencia para un dato concreto, no lo adivines.
 Si no puedes responder a la pregunta, usa citation_ids vacío."""
 
+def _normalized_text(text: str) -> str:
+    """Colapsa espacios para comparar lo registrado por LiveKit con lo generado aquí."""
+    return " ".join(text.split())
+
+
 _GREETINGS = {
     Language.ES: {
         StudyMode.ASK: "Hola. Pregúntame de qué van los documentos o por un dato concreto.",
@@ -277,18 +282,22 @@ class DocumentVoiceAgent(Agent):
         self, chat_ctx: llm.ChatContext, tools: list[llm.Tool], model_settings: ModelSettings
     ) -> AsyncIterator[str]:
         self._pending = None
-        last_user = next(
-            (
-                item
-                for item in reversed(chat_ctx.items)
-                if isinstance(item, llm.ChatMessage) and item.role == "user"
-            ),
-            None,
-        )
-        if last_user is None or not last_user.text_content:
+        # STT puede emitir la misma intervención como varios mensajes de usuario
+        # consecutivos (endpointing); se unen en orden en vez de quedarse solo el último.
+        trailing: list[str] = []
+        last_user: llm.ChatMessage | None = None
+        for item in reversed(chat_ctx.items):
+            if not (isinstance(item, llm.ChatMessage) and item.role == "user"):
+                break
+            if last_user is None:
+                last_user = item
+            if item.text_content:
+                trailing.append(item.text_content)
+        trailing.reverse()
+        if last_user is None or not trailing:
             _log.warning("document_llm_missing_text")
             return
-        question = last_user.text_content[:1300]
+        question = " ".join(trailing)[:1300]
         interaction = conversation_intent(question)
         if interaction in {
             "greeting",
@@ -474,6 +483,14 @@ class DocumentVoiceAgent(Agent):
                 else:
                     outcome = "rejected_reply"
             except asyncio.CancelledError:
+                if step == "ask" and streamed_sentences and cited:
+                    # Barge-in tras locutar frases ya validadas: se conserva el turno
+                    # pendiente para publicar sus citas al llegar el item interrumpido
+                    # (sin avanzar estado de estudio; ver on_conversation_item).
+                    spoken = " ".join(streamed_sentences)
+                    self._pending = PendingTurn(
+                        question, spoken, list(cited.values()), step, topic, spoken, query
+                    )
                 _log.info(
                     "document_turn_cancelled",
                     route=step,
@@ -728,9 +745,21 @@ class DocumentVoiceAgent(Agent):
         if not isinstance(item, llm.ChatMessage) or item.role != "assistant":
             return
         pending, self._pending = self._pending, None
-        if pending is None or item.interrupted or item.text_content != pending.text:
+        if pending is None:
             return
-        if pending.citations:
+        heard = _normalized_text(item.text_content or "")
+        expected = _normalized_text(pending.text)
+        complete = not item.interrupted and heard == expected
+        interrupted_ask = (
+            item.interrupted
+            and pending.step == "ask"
+            and bool(pending.citations)
+            and bool(heard)
+            and (expected.startswith(heard) or heard.startswith(expected))
+        )
+        if not complete and not interrupted_ask:
+            return
+        if complete and pending.citations:
             self._last_question = pending.query or pending.question
             self._last_answer = pending.bare_answer
             self._last_evidence = pending.citations

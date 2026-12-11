@@ -21,4 +21,3 @@ def sample_manifest() -> dict[str, object]:
         "documents": [{"sample_key": key, "title": title} for key, title in SAMPLE_TITLES.items()],
         "questions": SAMPLE_QUESTIONS,
     }
-

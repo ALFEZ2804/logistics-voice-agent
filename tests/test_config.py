@@ -133,7 +133,7 @@ def test_web_settings_require_only_livekit_credentials(
     settings = LiveKitSettings(_env_file=None)  # type: ignore[call-arg]
 
     assert settings.livekit_ready is True
-    assert settings.livekit_agent_name == "assistant-22db"
+    assert settings.livekit_agent_name == "ops-documents"
 
 
 def test_livekit_agent_name_defaults_to_ops_agent(
@@ -142,7 +142,7 @@ def test_livekit_agent_name_defaults_to_ops_agent(
     _set(monkeypatch, _BASE_ENV)
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    assert settings.livekit_agent_name == "assistant-22db"
+    assert settings.livekit_agent_name == "ops-documents"
 
 
 def test_livekit_agent_name_blank_uses_default(
@@ -151,16 +151,16 @@ def test_livekit_agent_name_blank_uses_default(
     _set(monkeypatch, {**_BASE_ENV, "LIVEKIT_AGENT_NAME": "  "})
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    assert settings.livekit_agent_name == "assistant-22db"
+    assert settings.livekit_agent_name == "ops-documents"
 
 
-def test_livekit_agent_name_can_target_builder_agent(
+def test_livekit_agent_name_can_be_overridden(
     clean_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _set(monkeypatch, {**_BASE_ENV, "LIVEKIT_AGENT_NAME": "assistant-22db"})
+    _set(monkeypatch, {**_BASE_ENV, "LIVEKIT_AGENT_NAME": "ops-documents"})
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    assert settings.livekit_agent_name == "assistant-22db"
+    assert settings.livekit_agent_name == "ops-documents"
 
 
 def test_livekit_ready_when_all_present(clean_env: None, monkeypatch: pytest.MonkeyPatch) -> None:

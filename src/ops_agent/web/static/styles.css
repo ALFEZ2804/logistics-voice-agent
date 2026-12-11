@@ -1611,7 +1611,7 @@ body {
   .source-tab { min-height: 220px; }
   .workspace-header { margin-bottom: 34px; }
   .workspace-header h1 { font-size: 34px; }
-  .hero { display: grid; }
+  .hero { display: grid; grid-template-columns: 1fr; }
 }
 
 @media (max-width: 420px) {

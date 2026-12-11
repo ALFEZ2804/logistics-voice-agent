@@ -1,4 +1,4 @@
-# Imagen del worker de voz para LiveKit Cloud. La web personalizada usa Dockerfile.web.
+# Imagen del worker de voz para LiveKit Cloud. La web se despliega en Vercel (pyproject).
 
 FROM python:3.12-slim
 
@@ -23,4 +23,4 @@ ENV PYTHONUNBUFFERED=1
 RUN uv sync --frozen --no-dev
 
 # LiveKit Cloud requires a fixed command that starts the worker directly.
-CMD ["uv", "run", "ops-agent", "start"]
+CMD ["uv", "run", "--no-sync", "ops-agent", "start"]

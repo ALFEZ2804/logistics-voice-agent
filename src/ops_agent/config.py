@@ -17,7 +17,7 @@ from .models import Language
 # Default de latencia baja (verificado activo: 200K ctx, el Claude más rápido). Se puede
 # sobreescribir con CLAUDE_MODEL (p. ej. claude-sonnet-5) sin tocar código.
 DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5"
-DEFAULT_LIVEKIT_AGENT_NAME = "assistant-22db"
+DEFAULT_LIVEKIT_AGENT_NAME = "ops-documents"
 # Álvaro, Cercano y claro, agente de voz (ElevenLabs Voice Library, es-peninsular).
 DEFAULT_ELEVENLABS_VOICE_ID_ES = "3xATW5paiEuC6JI5e3fg"
 DEFAULT_ELEVENLABS_MODEL_ES = "eleven_flash_v2_5"
