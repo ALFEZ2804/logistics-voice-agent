@@ -76,6 +76,15 @@ class LiveKitSettings(BaseSettings):
 class Settings(LiveKitSettings):
     """Configuración completa del worker de voz y sus herramientas."""
 
+    log_level: str = "INFO"
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _log_level_default_if_blank(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return "INFO"
+        return value.strip().upper() if isinstance(value, str) else value
+
     # --- STT: Deepgram -------------------------------------------------------------
     deepgram_api_key: SecretStr = Field(
         validation_alias=AliasChoices("DEEPGRAM_API_KEY", "DEEPGRAM_KEY"),

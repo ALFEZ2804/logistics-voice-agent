@@ -167,7 +167,7 @@ async def entrypoint(ctx: JobContext) -> None:
     ):
         from .document_job import run_document_job
 
-        configure_logging(json_logs=True)
+        configure_logging(json_logs=True, level=settings.log_level)
         await run_document_job(
             ctx,
             lambda language: _build_session(settings, None, document=True, language=language),
