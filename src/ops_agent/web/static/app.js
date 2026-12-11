@@ -3,17 +3,17 @@ const MAX_UPLOADS = 2;
 const TOPIC = "documents.citations.v1";
 const SAMPLE_KEYS = ["entregas.pdf", "incidencias.pdf", "devoluciones.pdf"];
 const API_MESSAGES = {
-  library_unavailable: "Private document storage is not configured. For local use, enable DOCUMENT_LOCAL_MODE. For a deployed workspace, configure the Supabase URL, publishable key, and server key.",
+  library_unavailable: "Your document library is unavailable. Please try again later or contact the workspace owner.",
   storage_quota: "Storage is full. Free up space or check your plan.",
   storage_too_large: "The file exceeds the storage limit. Reduce the PDF size.",
   unauthorized: "Your session has expired. Sign in again to continue.",
-  local_only: "Local document storage only accepts requests from this computer. Open the app at localhost.",
-  uploads_disabled: "Uploads are disabled. Enable DOCUMENT_UPLOADS_ENABLED only after local storage or private Supabase Storage is configured.",
-  calls_disabled: "Voice calls are disabled here. Configure the voice worker, then enable DOCUMENT_CALLS_ENABLED.",
-  call_unavailable: "Voice calling is not configured. Check the LiveKit URL and server credentials.",
-  sample_scope_unavailable: "The public demo needs DOCUMENT_IP_HMAC_SECRET before voice calls can be enabled.",
-  sample_unavailable: "The demo documents are not ready in shared storage. Seed the logistics sample PDFs, then try again.",
-  sample_store_unavailable: "Logistics demo storage is not configured. Configure shared Supabase storage to enable demo conversations.",
+  local_only: "This workspace is available only on this computer. Open it at localhost.",
+  uploads_disabled: "Document uploads are unavailable in this workspace.",
+  calls_disabled: "Voice conversations are unavailable in this workspace.",
+  call_unavailable: "The voice service is unavailable. Please try again later.",
+  sample_scope_unavailable: "The demo voice service is unavailable. Please try again later.",
+  sample_unavailable: "The logistics documents are not ready yet. Please try again later.",
+  sample_store_unavailable: "The logistics documents are unavailable. Please try again later.",
   document_not_found: "This document is no longer available. Refresh the library and try again.",
   library_full: "The library is full. Delete a document before adding another.",
   upload_missing: "The uploaded file is not available yet. Choose the PDF again to retry.",
@@ -55,7 +55,7 @@ function userError(error) {
 
 const state = {
   source: null,
-  language: "es",
+  language: "en",
   documents: [],
   selected: new Set(),
   known: new Set(),
@@ -151,9 +151,10 @@ function setSource(source) {
   $("optionsIntro").textContent = source === "sample"
     ? state.sampleAvailable
       ? "Three logistics PDFs are ready. Choose a language and mode to try the voice agent."
-      : "The demo questions are ready, but its source PDFs are unavailable. Configure shared storage and seed the logistics sample PDFs."
+      : "Choose a language and mode for a future conversation."
     : "Choose the documents your agent can use, then configure the next conversation.";
   status("status", "");
+  status("agentSelectionStatus", "");
   updateCallButton();
 }
 
@@ -180,7 +181,7 @@ $("backToAgents").onclick = () => {
 /* ---------------- Sample ---------------- */
 
 $("sampleBtn").onclick = () => busy($("sampleBtn"), async () => {
-  status("status", "Loading the demo…");
+  status("agentSelectionStatus", "Loading the demo…");
   try {
     const {
       questions,
@@ -189,6 +190,7 @@ $("sampleBtn").onclick = () => busy($("sampleBtn"), async () => {
     } = await request("/api/sample");
     state.sampleAvailable = Boolean(sampleAvailable);
     state.sampleErrorCode = sampleErrorCode || null;
+    $("sampleFoot").hidden = !state.sampleAvailable;
     await configuration();
     $("suggestions").replaceChildren(...(questions ?? []).map((question, index) => {
       const item = document.createElement("li");
@@ -204,7 +206,7 @@ $("sampleBtn").onclick = () => busy($("sampleBtn"), async () => {
     }));
     setSource("sample");
   } catch (error) {
-    status("status", userError(error).message, true);
+    status("agentSelectionStatus", userError(error).message, true);
   }
 });
 
@@ -279,15 +281,13 @@ async function openLibrary() {
   $("upload").hidden = !config.uploads_enabled || !state.uploadOpen;
   $("addDocumentBtn").setAttribute("aria-expanded", String(!$("upload").hidden));
   $("uploadsOff").hidden = config.uploads_enabled || !config.library_available;
-  $("uploadsOff").textContent = config.library_available
-    ? "Uploads are disabled. Enable DOCUMENT_UPLOADS_ENABLED after confirming this workspace is private and its storage is ready."
-    : API_MESSAGES.library_unavailable;
+  $("uploadsOff").textContent = "Document uploads are unavailable in this workspace.";
   await refreshDocuments(true);
 }
 
 $("libraryBtn").onclick = () => busy($("libraryBtn"), async () => {
   try { await openLibrary(); }
-  catch (error) { status("status", userError(error).message, true); }
+  catch (error) { status("agentSelectionStatus", userError(error).message, true); }
 });
 
 $("login").onsubmit = (event) => {
@@ -405,8 +405,9 @@ function updateCallButton() {
     : state.configuration?.calls_error_code;
   const showCallError = !callsEnabled && !(state.source === "library" && errorCode === "library_unavailable");
   status("callConfigStatus", showCallError
-    ? API_MESSAGES[errorCode] ?? "Voice calls are not configured in this environment."
+    ? API_MESSAGES[errorCode] ?? "Voice conversations are unavailable in this workspace."
     : "", showCallError);
+  $("callHint").hidden = showCallError || (state.source === "library" && errorCode === "library_unavailable");
   $("callHint").textContent = !state.source
     ? "CHOOSE AN AGENT TO CONNECT"
     : sample && !state.sampleAvailable
@@ -475,12 +476,14 @@ function renderEmpty() {
 
 function renderError(error) {
   status("libraryStatus", "");
+  $("library").querySelector(".toolbar").hidden = true;
+  $("library").querySelector(".bulk-select").hidden = true;
   const empty = document.createElement("div");
   empty.className = "empty empty--error";
   empty.setAttribute("role", "alert");
   const mark = document.createElement("span");
   mark.className = "empty__mark";
-  mark.textContent = "!";
+  mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>';
   const title = document.createElement("h3");
   title.textContent = error.code === "library_unavailable" || error.code === "local_only"
     ? "Library setup required"
@@ -544,6 +547,8 @@ async function openDocument(documentId, page = 1, errorTarget = "citationError")
 }
 
 function renderDocuments() {
+  $("library").querySelector(".toolbar").hidden = false;
+  $("library").querySelector(".bulk-select").hidden = false;
   const filter = $("filter").value.trim().toLocaleLowerCase();
   const shown = state.documents.filter((document) =>
     document.title.toLocaleLowerCase().includes(filter));
@@ -1476,6 +1481,5 @@ $("callPanel").addEventListener("keydown", (event) => {
 });
 window.addEventListener("pagehide", () => { void endCall(); });
 
-setLanguage("es");
+setLanguage("en");
 updateCallButton();
-

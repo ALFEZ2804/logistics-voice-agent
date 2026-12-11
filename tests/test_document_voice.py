@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from livekit.agents import Agent, ConversationItemAddedEvent, ModelSettings, llm
 
-from ops_agent.document_voice_agent import DocumentVoiceAgent, validated_answer
+from ops_agent.document_voice_agent import DocumentVoiceAgent, PendingTurn, validated_answer
 from ops_agent.models import CallClaim, EvidenceChunk, Language, StudyMode
 
 
@@ -417,3 +417,107 @@ async def test_overview_falls_back_to_titles_when_generation_abstains(
     assert len(output) == 1
     assert "Devoluciones" in output[0] and "Gastos" in output[0]
     assert "No tengo esa información" not in output[0]
+
+
+@pytest.mark.asyncio
+async def test_llm_node_joins_trailing_consecutive_user_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def retrieve(question: str) -> list[EvidenceChunk]:
+        assert question == "¿Plazo para el reembolso?"
+        return [_chunk()]
+
+    async def send(_payload: str) -> None:
+        return None
+
+    async def generate(
+        _agent: Agent,
+        _context: llm.ChatContext,
+        _tools: list[llm.Tool],
+        _settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        yield '{"answer":"Tienes diez días.","citation_ids":["E1"]}\n'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES), retrieve, send
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="¿Plazo")
+    context.add_message(role="user", content="para el reembolso?")
+    assert [text async for text in agent.llm_node(context, [], ModelSettings())] == [
+        "Tienes diez días. "
+    ]
+
+
+@pytest.mark.asyncio
+async def test_whitespace_difference_still_publishes_citation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence = _chunk()
+    payloads: list[str] = []
+
+    async def retrieve(_question: str) -> list[EvidenceChunk]:
+        return [evidence]
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    async def generate(
+        _agent: Agent,
+        _context: llm.ChatContext,
+        _tools: list[llm.Tool],
+        _settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        yield '{"answer":"Tienes diez días.","citation_ids":["E1"]}\n'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES), retrieve, send
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="¿Plazo para el reembolso?")
+    # El generador debe agotarse para que el turno quede pendiente (como en el runtime).
+    assert [text async for text in agent.llm_node(context, [], ModelSettings())] == [
+        "Tienes diez días. "
+    ]
+    # LiveKit puede registrar el texto con espacios distintos a los generados aquí.
+    item = llm.ChatMessage(role="assistant", content=["Tienes   diez\n días."])
+    agent.on_conversation_item(ConversationItemAddedEvent(item=item))
+    import asyncio
+
+    await asyncio.sleep(0)
+    assert len(payloads) == 1 and str(evidence.document_id) in payloads[0]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_streamed_ask_publishes_without_advancing_context() -> None:
+    evidence = _chunk()
+    payloads: list[str] = []
+
+    async def retrieve(_question: str) -> list[EvidenceChunk]:
+        raise AssertionError("No debe consultar documentos")
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES), retrieve, send
+    )
+    agent._pending = PendingTurn(
+        "¿Plazo para el reembolso?",
+        "Tienes diez días. Guarda el recibo.",
+        [evidence],
+        "ask",
+        "",
+        "Tienes diez días. Guarda el recibo.",
+        "¿Plazo para el reembolso?",
+    )
+    item = llm.ChatMessage(role="assistant", content=["Tienes diez días."], interrupted=True)
+    agent.on_conversation_item(ConversationItemAddedEvent(item=item))
+    import asyncio
+
+    await asyncio.sleep(0)
+    assert len(payloads) == 1 and str(evidence.document_id) in payloads[0]
+    # Lo interrumpido publica la cita pero no se convierte en contexto reutilizable.
+    assert agent._last_answer == "" and agent._last_evidence == []

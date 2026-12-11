@@ -8,7 +8,7 @@ Web, worker de voz y worker de ingesta se despliegan por separado.
 2. Crear las cuentas invitadas desde Auth; el registro público está desactivado.
 3. Ejecutar `ops-agent-ingest seed-sample` y comprobar que las tres fichas están `ready`.
 4. Publicar ingesta con `uv run --no-sync ops-agent-ingest run`.
-5. Publicar el worker de voz con `uv run ops-agent start`.
+5. Publicar el worker de voz con `uv run --no-sync ops-agent start` (dispatch `ops-documents`; el `--no-sync` evita reinstalar el grupo `dev` al arrancar el contenedor ya construido con `--no-dev`).
 6. Publicar FastAPI en Vercel con el entrypoint de `pyproject.toml`. Comprueba en la URL real `/api/config`, el ejemplo y la apertura de sus citas. Prueba la biblioteca con dos cuentas de preview y confirma la selección y el borrado.
 
 Web necesita `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `LIVEKIT_*`, `DOCUMENT_CALLS_ENABLED`, `DOCUMENT_UPLOADS_ENABLED` y `DOCUMENT_IP_HMAC_SECRET`. Voz usa las variables de LiveKit, la URL y clave de servidor de Supabase, `OPENAI_API_KEY` y los proveedores Deepgram, Anthropic y ElevenLabs. Ingesta usa la misma imagen raíz con URL y clave de servidor de Supabase y `OPENAI_API_KEY`, en un servicio privado de Railway con límite de memoria. Mantén `DOCUMENT_LOCAL_MODE=false` en web y voz desplegadas.

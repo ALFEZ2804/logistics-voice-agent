@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 import pytest_asyncio
+from pydantic import SecretStr
 
 from ops_agent.config import DocumentSettings
 from ops_agent.rag.documents import DocumentPage, chunk_document
@@ -83,6 +84,31 @@ async def test_upload_limits_are_served_from_backend(client: httpx.AsyncClient) 
 
 
 @pytest.mark.asyncio
+async def test_vercel_never_advertises_local_storage(
+    monkeypatch: pytest.MonkeyPatch, client: httpx.AsyncClient
+) -> None:
+    monkeypatch.setenv("VERCEL", "1")
+    settings = DocumentSettings(
+        _env_file=None,  # type: ignore[call-arg]
+        document_local_mode=True,
+        document_uploads_enabled=True,
+        document_calls_enabled=True,
+        supabase_url="https://example.supabase.co",
+        supabase_publishable_key="test-public",
+        supabase_secret_key=SecretStr("test-secret"),
+        livekit_url="wss://example.livekit.cloud",
+        livekit_api_key=SecretStr("test-key"),
+        livekit_api_secret=SecretStr("test-secret"),
+    )
+    app.dependency_overrides[get_document_settings] = lambda: settings
+    config = (await client.get("/api/config")).json()
+    assert config["library_available"] is False
+    assert config["uploads_enabled"] is False
+    assert config["calls_enabled"] is False
+    assert config["calls_error_code"] == "library_unavailable"
+
+
+@pytest.mark.asyncio
 async def test_new_call_contract_validates_before_infrastructure(client: httpx.AsyncClient) -> None:
     response = await client.post(
         "/api/calls",
@@ -96,4 +122,3 @@ async def test_new_call_contract_validates_before_infrastructure(client: httpx.A
 async def test_legacy_token_and_callback_routes_are_closed(client: httpx.AsyncClient) -> None:
     assert (await client.get("/api/token")).status_code == 404
     assert (await client.post("/api/callback", json={})).status_code in {404, 405}
-

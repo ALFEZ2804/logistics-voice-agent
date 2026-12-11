@@ -11,21 +11,25 @@ En PowerShell:
 ```powershell
 uv sync
 # Terminal web
-$env:DOCUMENT_LOCAL_MODE = 'true'
-$env:DOCUMENT_UPLOADS_ENABLED = 'true'
-$env:DOCUMENT_CALLS_ENABLED = 'true'
-$env:LIVEKIT_AGENT_NAME = 'ops-documents-local'
 uv run --no-sync uvicorn ops_agent.web.server:app --host 127.0.0.1 --port 8010
 
 # Terminal voz
-$env:DOCUMENT_LOCAL_MODE = 'true'
-$env:LIVEKIT_AGENT_NAME = 'ops-documents-local'
 uv run --no-sync ops-agent dev
 ```
 
+Para desarrollo local recurrente, configura una sola vez en el `.env` ignorado por Git `DOCUMENT_LOCAL_MODE=true`, `DOCUMENT_UPLOADS_ENABLED=true`, `DOCUMENT_CALLS_ENABLED=true` y `LIVEKIT_AGENT_NAME=ops-documents-local`. Conserva los valores `false` de `.env.example` para los despliegues. La web y el worker cargan el mismo `.env` desde la raíz del repositorio.
+
 Abre [la web local](http://127.0.0.1:8010). En **Usar mis documentos**, selecciona o arrastra uno o varios PDF. La subida empieza al instante y cada fila indica cuándo el documento está disponible. Los fallos temporales ofrecen reintento. Para un PDF inválido, corrige el archivo y vuelve a seleccionarlo. Elige los documentos y el idioma e inicia la llamada. Prueba «¿Qué documentos tienes?», «¿De qué van?» y «Resume el documento llamado X». Desde el ejemplo de logística puedes preguntar cuántos intentos hace Rutas del Prado y abrir la página citada.
 
-Ambos procesos usan la raíz del repo y la misma SQLite en `work/documents.sqlite3`. Este modo admite solo loopback y usa BM25L. La voz requiere LiveKit, Deepgram, Anthropic y ElevenLabs. Consulta `.env.example` para los nombres. Si el navegador se conecta y no llega el saludo, comprueba el nombre de dispatch en ambas terminales y que el worker se registró en el mismo proyecto LiveKit.
+Ambos procesos usan la raíz del repo y la misma SQLite en `work/documents.sqlite3`. Este modo admite solo loopback y usa BM25L como recuperación primaria, con un respaldo semántico multilingüe local (fastembed) cuando la pregunta no comparte vocabulario con el PDF (p. ej. pregunta en inglés sobre un PDF en español); si ese modelo no está disponible, el agente se abstiene en vez de fallar. La voz requiere LiveKit, Deepgram, Anthropic y ElevenLabs. Consulta `.env.example` para los nombres. Si el navegador se conecta y no llega el saludo, comprueba el nombre de dispatch en ambas terminales y que el worker se registró en el mismo proyecto LiveKit.
+
+Gotchas de entorno (aprendidos en la recuperación de 2026-12-11):
+
+- En local solo debe quedar un servidor web en el puerto 8010. Servidores viejos en el 3000 sirven código anterior y simulan una caída que no existe; ciérralos antes de depurar.
+- El enlace `.vercel` del repo debe apuntar al proyecto `rag-voice-agent`; enlazar el proyecto antiguo despliega en el sitio equivocado sin error visible.
+- Cambiar variables de entorno en Vercel no surte efecto hasta redesplegar: el despliegue captura la configuración al construirse.
+- Al tocar JS o CSS de `web/static`, sube el sufijo `?v=` de `index.html`; sin eso, el navegador conserva el bundle anterior (y `/api/config` se cachea durante la vida de la pestaña).
+- `ops-agent dev` sigue funcionando, pero el CLI de Python avisa de que está deprecado frente a `lk agent dev`.
 
 El idioma elegido se aplica a la transcripción, las respuestas y la voz. En español se usa Álvaro (`3xATW5paiEuC6JI5e3fg`) con `eleven_flash_v2_5` por defecto. Si el worker ya tiene un `ELEVENLABS_VOICE_ID_ES` configurado, actualízalo al nuevo ID para utilizar Álvaro. En inglés se conservan `ELEVENLABS_VOICE_ID` y `ELEVENLABS_MODEL`.
 

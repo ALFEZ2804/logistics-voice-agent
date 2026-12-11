@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -23,7 +24,7 @@ from .models import (
 from .pdf_extract import extract_in_subprocess, extract_pdf
 from .rag.documents import DocumentPage, chunk_document
 from .rag.index import Chunk
-from .rag.retriever import Bm25Retriever, select_relevant
+from .rag.retriever import Bm25Retriever, EmbeddingRetriever, RetrievedChunk, select_relevant
 from .sample_corpus import EXAMPLES, SAMPLE_TITLES, sample_manifest
 
 LOCAL_OWNER = UUID(int=1)
@@ -33,6 +34,9 @@ _NAMESPACE = UUID("7c6d91c4-a5fd-4c62-9df5-8ac3dfce7d00")
 class LocalDocumentStore:
     def __init__(self, path: str) -> None:
         self.path = Path(path)
+        # Cache del retriever semántico por hash del corpus serializado: web y worker son
+        # procesos distintos y cada uno construye (y descarga) el modelo una sola vez.
+        self._embedding_cache: dict[str, EmbeddingRetriever | None] = {}
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -327,10 +331,7 @@ class LocalDocumentStore:
         if not chunks:
             return []
         index = {row["id"]: row for row in rows}
-        try:
-            ranked = select_relevant(Bm25Retriever(chunks), query, 12)
-        except RuntimeError:
-            return []
+        ranked, semantic = self._rank(chunks, query)
         counts: dict[tuple[str, int], int] = {}
         evidence: list[EvidenceChunk] = []
         for item in ranked:
@@ -348,12 +349,47 @@ class LocalDocumentStore:
                     page=page,
                     text=item.text,
                     sample_key=doc["sample_key"],
-                    lexical_score=item.score,
+                    lexical_score=0.0 if semantic else item.score,
+                    semantic_score=item.score if semantic else 0.0,
                 )
             )
             if len(evidence) == 5:
                 break
         return evidence
+
+    def _rank(self, chunks: list[Chunk], query: str) -> tuple[list[RetrievedChunk], bool]:
+        """BM25 primero; si no hay solape léxico, embeddings multilingües (cross-language).
+
+        El segundo booleano marca si los scores son semánticos (coseno) o léxicos (BM25).
+        Cualquier fallo del modelo opcional se traduce en abstención, nunca en error del turno.
+        """
+        try:
+            ranked = select_relevant(Bm25Retriever(chunks), query, 12)
+        except RuntimeError:
+            ranked = []
+        if ranked:
+            return ranked, False
+        retriever = self._cached_embedding_retriever(chunks)
+        if retriever is None:
+            return [], False
+        try:
+            return select_relevant(retriever, query, 12), True
+        except RuntimeError:
+            return [], False
+
+    def _cached_embedding_retriever(self, chunks: list[Chunk]) -> EmbeddingRetriever | None:
+        key = hashlib.sha256(
+            "\x1e".join(
+                f"{chunk.doc_id}\x1f{chunk.page}\x1f{chunk.heading}\x1f{chunk.text}"
+                for chunk in chunks
+            ).encode()
+        ).hexdigest()
+        if key not in self._embedding_cache:
+            try:
+                self._embedding_cache[key] = EmbeddingRetriever(chunks)
+            except Exception:  # modelo opcional ausente/sin red: cachear el fallo, abstener
+                self._embedding_cache[key] = None
+        return self._embedding_cache[key]
 
 
 def _serialized_chunks(doc_id: str, pages: list[DocumentPage]) -> str:

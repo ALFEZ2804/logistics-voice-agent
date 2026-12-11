@@ -1611,7 +1611,7 @@ body {
   .source-tab { min-height: 220px; }
   .workspace-header { margin-bottom: 34px; }
   .workspace-header h1 { font-size: 34px; }
-  .hero { display: grid; }
+  .hero { display: grid; grid-template-columns: 1fr; }
 }
 
 @media (max-width: 420px) {
@@ -1658,6 +1658,14 @@ body {
 .toolbar select { min-width: 112px; padding: 6px 24px 6px 9px; }
 .toolbar .icon-button { flex-basis: 34px; }
 .documents { padding-top: 2px; }
+.agent-selection__status:empty { display: none; }
+.agent-selection__status { margin-top: 18px; font-size: 13px; }
+.empty--error { padding: 18px 20px 20px; }
+.empty--error .empty__mark { display: inline-flex; color: var(--amber); }
+.empty--error .empty__mark svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.empty--error h3 { margin-top: 10px; font-size: 18px; }
+.empty--error p { margin-bottom: 12px; font-size: 13px; }
+.call-btn:disabled { border-color: var(--line-2); background: #23211f; color: var(--ink-faint); opacity: 1; }
 
 @media (max-width: 700px) {
   .wordmark { max-width: 24ch; font-size: 11px; }

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=ops-redesign-20261210-1">
+  <link rel="stylesheet" href="/styles.css?v=ops-redesign-20261211-1">
 </head>
 <body>
   <div class="grain" aria-hidden="true"></div>
@@ -50,6 +50,7 @@
           </span>
         </button>
       </nav>
+      <p id="agentSelectionStatus" class="status agent-selection__status" role="status"></p>
       <p class="agent-selection__note mono">YOUR SOURCES STAY AT THE CENTER OF EVERY CONVERSATION</p>
     </section>
 
@@ -80,7 +81,7 @@
             <h2 id="sampleTitle">Conversation starters</h2>
           </header>
           <ul id="suggestions" class="suggestions"></ul>
-          <p class="panel__foot mono">THREE SOURCES · DELIVERIES, INCIDENTS AND RETURNS</p>
+          <p id="sampleFoot" class="panel__foot mono" hidden>THREE SOURCES · DELIVERIES, INCIDENTS AND RETURNS</p>
         </section>
 
         <section id="auth" class="panel" hidden aria-labelledby="authTitle">
@@ -159,8 +160,8 @@
           <div class="choice">
               <span class="choice__label mono">LANGUAGE</span>
             <div class="segmented" role="group" aria-label="Call language">
-              <button id="langEs" class="segmented__btn is-active" type="button" data-language="es" aria-pressed="true">Español</button>
-              <button id="langEn" class="segmented__btn" type="button" data-language="en" aria-pressed="false">English</button>
+              <button id="langEs" class="segmented__btn" type="button" data-language="es" aria-pressed="false">Español</button>
+              <button id="langEn" class="segmented__btn is-active" type="button" data-language="en" aria-pressed="true">English</button>
             </div>
           </div>
 
@@ -249,7 +250,6 @@
   </div>
 
   <audio id="agentAudio" autoplay></audio>
-  <script type="module" src="/app.js?v=ops-redesign-20261210-1"></script>
+  <script type="module" src="/app.js?v=ops-redesign-20261211-1"></script>
 </body>
 </html>
-
