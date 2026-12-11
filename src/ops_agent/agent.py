@@ -123,13 +123,10 @@ def _build_session[TUserdata](
         userdata=userdata,
         stt=deepgram.STT(
             model="nova-3",
-            # En llamadas documentales el STT es multilingüe ("multi"): si la persona
-            # habla español con la llamada en inglés (o al revés), forzar el idioma
-            # de la UI garabatea la transcripción y todo el turno se degrada.
-            # Ojo: detect_language=True NO vale en streaming (el plugin lo rechaza).
-            language="multi" if document else voice.stt_language,
-            # En multilingüe los finales de segmento pueden no llegar sin esto
-            # (verificado en logs de producción: el 2º turno nunca se finalizaba).
+            # Idioma forzado por la llamada en streaming: detect_language=True lo
+            # rechaza el plugin y "multi" dejaba de finalizar turnos tras el primero
+            # (ambos verificados en logs de producción). La UI elige el idioma.
+            language=voice.stt_language,
             utterance_end_ms=1200 if document else None,
             api_key=settings.deepgram_api_key.get_secret_value(),
         ),
