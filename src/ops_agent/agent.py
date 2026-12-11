@@ -123,11 +123,11 @@ def _build_session[TUserdata](
         userdata=userdata,
         stt=deepgram.STT(
             model="nova-3",
-            # Idioma forzado por la llamada en streaming: detect_language=True lo
-            # rechaza el plugin y "multi" dejaba de finalizar turnos tras el primero
-            # (ambos verificados en logs de producción). La UI elige el idioma.
+            # Idioma forzado por la llamada, como en la configuración auditada que
+            # completaba varios turnos por sesión: detect_language=True lo rechaza
+            # el plugin en streaming y "multi" dejaba de finalizar turnos tras el
+            # primero (ambos verificados en logs de producción). La UI elige el idioma.
             language=voice.stt_language,
-            utterance_end_ms=1200 if document else None,
             api_key=settings.deepgram_api_key.get_secret_value(),
         ),
         llm=anthropic.LLM(
