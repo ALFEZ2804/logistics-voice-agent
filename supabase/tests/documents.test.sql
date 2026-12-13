@@ -2,7 +2,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions, auth;
 
-select plan(33);
+select plan(46);
 
 select ok((select not public and file_size_limit = 10485760
            from storage.buckets where id = 'voice-documents'), 'private PDF bucket');
@@ -98,6 +98,12 @@ select is((select page from call_document_matches((select id from fixture where 
   2, 'document search reaches a requested page');
 select is((select page from search_call_chunks((select id from fixture where name='call'),
   'web-docs-sql','reembolso',null)), 2, 'lexical retrieval preserves the physical page');
+select ok(active_call_scope((select id from fixture where name='call'),
+  'web-docs-sql') is not null, 'scope available during call');
+select ok(active_call_scope((select id from fixture where name='call'),
+  'other') is null, 'scope bound to correct room');
+select ok(exists(select from selected_matches((select id from fixture where name='call'),
+  'web-docs-sql',array[1],'',2)), 'scoped retrieval reaches page 2');
 select is((select count(*) from claim_call((select id from fixture where name='call'),
   'web-docs-sql')), 0::bigint, 'a room is claimed only once');
 update call_quota_windows set count = 12 where scope = (
@@ -112,6 +118,8 @@ select ok(reserve_call(gen_random_uuid(), (select id from fixture where name='ow
   'the previous UTC hour does not block a reservation');
 update documents set expires_at = now() - interval '1 second'
 where id = (select id from fixture where name='doc');
+select ok(active_call_scope((select id from fixture where name='call'),
+  'web-docs-sql') is null, 'expiry revokes memory access');
 select is((select count(*) from search_call_chunks((select id from fixture where name='call'),
   'web-docs-sql','reembolso',null)), 0::bigint, 'expired documents disappear before cleanup');
 select is((select count(*) from call_document_catalog((select id from fixture where name='call'),
@@ -131,9 +139,36 @@ create temporary table retry_lease as select claim_ingestion(array[
 ]) as job;
 select ok(finish_ingestion('00000000-0000-0000-0000-000000000113',
   (select (job->>'lease_id')::uuid from retry_lease), '[]', 'processing_timeout')
-  and (select status = 'queued' from documents
+  , 'processing timeout records the failed attempt');
+select ok((select status = 'queued' from documents
        where id = '00000000-0000-0000-0000-000000000113'),
   'processing timeout retains automatic retry');
 
+update ingestion_runs set next_attempt_at=now()
+  where document_id='00000000-0000-0000-0000-000000000113';
+create temporary table abandoned as select claim_ingestion(array[
+  '00000000-0000-0000-0000-000000000113'::uuid
+]) as job;
+update ingestion_runs set lease_until=now()-interval '1 second'
+  where document_id='00000000-0000-0000-0000-000000000113';
+create temporary table recovered as select claim_ingestion(array[
+  '00000000-0000-0000-0000-000000000113'::uuid
+]) as job;
+select ok((select job->>'lease_id' from recovered) <> (select job->>'lease_id' from abandoned),
+  'worker can recover an expired lease');
+select ok(not finish_ingestion('00000000-0000-0000-0000-000000000113',
+  (select (job->>'lease_id')::uuid from abandoned),'[]',null), 'late worker cannot publish');
+select is(close_workspace((select id from fixture where name='owner'))->>'status',
+  'deleting','workspace is revoked');
+select ok(not finish_ingestion('00000000-0000-0000-0000-000000000113',
+  (select (job->>'lease_id')::uuid from recovered),'[]',null), 'closure beats extraction');
+select is(close_workspace((select id from fixture where name='owner'))->>'status',
+  'deleting','repeat workspace deletion is safe');
+select is(reserve_document(gen_random_uuid(), (select id from fixture where name='owner'),
+  'late', 1200)->>'error','unauthorized','closed owner cannot reserve');
+select is((select count(*) from call_sessions where owner_id =
+  (select id from fixture where name='owner')),0::bigint,'calls revoked');
+select is((select count(*) from documents where owner_id =
+  (select id from fixture where name='owner') and status <> 'deleting'),0::bigint,'all retired');
 select * from finish();
 rollback;

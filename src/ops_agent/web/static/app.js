@@ -6,7 +6,7 @@ const API_MESSAGES = {
   library_unavailable: "Your document library is unavailable. Please try again later or contact the workspace owner.",
   storage_quota: "Storage is full. Free up space or check your plan.",
   storage_too_large: "The file exceeds the storage limit. Reduce the PDF size.",
-  unauthorized: "Your session has expired. Sign in again to continue.",
+  unauthorized: "This workspace has expired or was deleted. Start a new workspace.",
   uploads_disabled: "Document uploads are unavailable in this workspace.",
   calls_disabled: "Voice conversations are unavailable in this workspace.",
   call_unavailable: "The voice service is unavailable. Please try again later.",
@@ -19,7 +19,7 @@ const API_MESSAGES = {
   size_mismatch: "The uploaded file does not match its reservation. Choose the PDF again.",
   retry_unavailable: "This document cannot be retried. Choose the PDF again.",
   documents_not_ready: "One or more selected documents are not ready. Wait for processing or update your selection.",
-  rate_limited: "Too many calls were started. Wait briefly, then try again.",
+  rate_limited: "The usage limit has been reached.",
   invalid_request: "The request contains invalid information. Review the fields and try again.",
   too_large: "The request is too large. Reduce the file size and try again.",
   unsupported_media_type: "This file type is not supported. Choose a text-based PDF.",
@@ -149,8 +149,8 @@ function setSource(source) {
   $("logout").hidden = source !== "library" || !state.supabase;
   $("optionsIntro").textContent = source === "sample"
     ? state.sampleAvailable
-      ? "Three logistics PDFs are ready. Choose a language and mode to try the voice agent."
-      : "Choose a language and mode for a future conversation."
+      ? "Three logistics PDFs are ready. Choose a language to try the voice agent."
+      : "Choose a language for a future conversation."
     : "Choose the documents your agent can use, then configure the next conversation.";
   status("status", "");
   status("agentSelectionStatus", "");
@@ -262,14 +262,19 @@ async function openLibrary() {
   }
   if (state.signingOut) return;
   const previousLibrary = state.library;
-  const session = state.supabase ? (await state.supabase.auth.getSession()).data.session : null;
+  let session = state.supabase ? (await state.supabase.auth.getSession()).data.session : null;
   if (state.signingOut || (state.library !== previousLibrary && previousLibrary)) return;
   if (state.supabase && !session) {
-    resetLibrary();
-    showLibraryLogin();
-    return;
+    const { data, error } = await state.supabase.auth.signInAnonymously();
+    if (error || !data.session) {
+      showLibraryLogin();
+      status("authStatus", "Could not start an anonymous session. Try again.", true);
+      return;
+    }
+    session = data.session;
   }
-  const owner = session?.user.id ?? "local";
+  if (!session) throw new Error("Anonymous session unavailable.");
+  const owner = session.user.id;
   if (state.library?.owner !== owner) {
     resetLibrary();
     state.library = { owner, abort: new AbortController() };
@@ -342,7 +347,15 @@ function showLibraryLogin() {
 
 $("logout").onclick = () => busy($("logout"), async () => {
   if (!state.supabase || state.signingOut) return;
+  if (!state.library || !confirm("Delete this workspace and all its PDFs? This cannot be undone.")) return;
   state.signingOut = true;
+  try {
+    await request("/api/workspace", { method: "DELETE", library: state.library });
+  } catch (error) {
+    state.signingOut = false;
+    status("libraryStatus", userError(error).message, true);
+    return;
+  }
   resetLibrary();
   const closingCall = endCall("Session ended.");
   let failure;
@@ -356,8 +369,8 @@ $("logout").onclick = () => busy($("logout"), async () => {
     status("status", "Could not sign out. Please try again.", true);
     return;
   }
-  showLibraryLogin();
-  $("login").querySelector("button")?.focus();
+  $("backToAgents").click();
+  status("agentSelectionStatus", "Access revoked. File cleanup is pending.", false, true);
 });
 
 /* ---------------- Documents ---------------- */
@@ -664,6 +677,7 @@ function renderDocuments() {
         for (const [hash, reservation] of state.reservations) {
           if (reservation.id === record.id) state.reservations.delete(hash);
         }
+        if (state.call?.library) await endCall("The document selection changed.");
         state.uploads.delete(record.id);
         state.selected.delete(record.id);
         state.known.delete(record.id);
@@ -734,7 +748,7 @@ async function refreshDocuments(resetDeadline = false) {
       status("libraryStatus", "Preparing PDFs. The list will update automatically.");
         state.poll = setTimeout(refreshDocuments, 2000);
       } else {
-      status("libraryStatus", "Ingestion continues in the background. Press Refresh to check.");
+      status("libraryStatus", "Processing is delayed. Press Refresh to check again.");
       }
     } else {
       status("libraryStatus", "");
@@ -870,7 +884,13 @@ async function uploadFile(item, library) {
         }
         throw new Error("The PDF could not be uploaded. Check your connection and try again later.");
       }
-      result = await request(`/api/documents/${id}/complete`, { method: "POST", library });
+      try {
+        result = await request(`/api/documents/${id}/complete`, { method: "POST", library });
+      } catch (error) {
+        if (!userError(error).retryable) throw error;
+        result = await request(`/api/documents/${id}`, { library });
+        if (result.status === "awaiting_upload") throw error;
+      }
     } else if (upload) {
       result = await request(upload.path, {
         method: "POST",
@@ -1003,11 +1023,39 @@ $("langEn").onclick = () => setLanguage("en");
 
 /* ---------------- Citations ---------------- */
 
-function renderCitations(items) {
+function renderConversation(call, result) {
+  if (typeof result.turn_id !== "string" || !Number.isInteger(result.sequence) ||
+      !["assistant", "user"].includes(result.role) || typeof result.text !== "string") return;
+  if (call.turns.has(result.turn_id)) return;
+  const row = document.createElement("li");
+  row.className = "transcript-turn";
+  const speaker = document.createElement("strong");
+  speaker.className = "mono";
+  speaker.textContent = result.role === "user" ? "YOU" : "AGENT";
+  if (result.interrupted) speaker.textContent += " · INTERRUPTED";
+  const speech = document.createElement("p");
+  speech.textContent = result.text;
+  row.append(speaker, speech);
+  const links = document.createElement("ol");
+  links.className = "sources-list";
+  renderCitations(result.citations, links);
+  if (links.childElementCount) row.append(links);
+  call.turns.set(result.turn_id, { sequence: result.sequence, row });
+  const ordered = [...call.turns.values()].sort((a, b) => a.sequence - b.sequence);
+  const transcript = $("citations");
+  const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 40;
+  const next = ordered[ordered.findIndex(item => item.row === row) + 1];
+  transcript.insertBefore(row, next?.row ?? null);
+  if (atBottom) transcript.scrollTop = transcript.scrollHeight;
+  $("citationCount").textContent = String(ordered.length);
+  $("citationsEmpty").hidden = true;
+}
+
+function renderCitations(items, links) {
   const safe = items.filter((item) =>
     typeof item.title === "string" && Number.isInteger(item.page) && item.page >= 1 &&
     typeof item.document_id === "string");
-  $("citations").replaceChildren(...safe.map((item, index) => {
+  links.replaceChildren(...safe.map((item, index) => {
     const row = document.createElement("li");
     row.className = "source";
     const number = document.createElement("span");
@@ -1040,8 +1088,7 @@ function renderCitations(items) {
     }
     return row;
   }));
-  $("citationCount").textContent = String(safe.length);
-  $("citationsEmpty").hidden = safe.length > 0;
+
 }
 
 /* ---------------- Call ---------------- */
@@ -1096,7 +1143,10 @@ function formatDuration(milliseconds) {
 
 function openCall(call) {
   $("callPanel").hidden = false;
-  renderCitations([]);
+  call.turns = new Map();
+  $("citations").replaceChildren();
+  $("citationCount").textContent = "0";
+  $("citationsEmpty").hidden = false;
   status("citationError", "");
   $("muteBtn").disabled = true;
   $("muteBtn").textContent = "Mute microphone";
@@ -1172,6 +1222,14 @@ function startViz(call) {
       input?.analyser.getByteFrequencyData(input.bins);
       const audioLevel = available ? participant?.audioLevel ?? 0 : 0;
       const active = audioLevel > 0.015 || !!input?.bins.some((value) => value > 48);
+      if (local && active) {
+        call.lastVoiceAt = performance.now();
+        call.audioStarted = false;
+      } else if (!local && active && input && !call.audioStarted && call.lastVoiceAt) {
+        call.audioStarted = true;
+        // Estimación local de actividad de audio. No registra texto ni audio.
+        performance.measure("voice-response", { start: call.lastVoiceAt, end: performance.now() });
+      }
       const name = local
         ? muted ? "Microphone muted" : active ? "You are speaking" : "Your microphone"
         : active ? "Agent audio active" : "Agent audio";
@@ -1278,7 +1336,7 @@ function wireCall(call, { RoomEvent, Track }) {
     if (!room.remoteParticipants.get(participantInfo.identity)?.isAgent) return;
     try {
       const result = JSON.parse(await reader.readAll());
-      if (state.call === call && result.v === 1 && Array.isArray(result.citations)) renderCitations(result.citations);
+      if (state.call === call && result.v === 1 && Array.isArray(result.citations)) renderConversation(call, result);
     } catch {
       if (state.call === call) status("citationError", "Document citations could not be read.", true);
     }
@@ -1327,7 +1385,8 @@ async function startCall(event) {
 
   try {
     if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error("Open this page over HTTPS or from localhost to use your microphone.");
+      await endCall("Open this page over HTTPS or from localhost to use your microphone.", true);
+      return;
     }
     startViz(call);
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1351,7 +1410,7 @@ async function startCall(event) {
       method: "POST",
       library,
       signal: call.abort.signal,
-      json: { source, document_ids: ids, mode: $("mode").value, language: state.language },
+      json: { source, document_ids: ids, mode: "ask", language: state.language },
     });
     if (state.call !== call) return;
     const room = new livekit.Room({ adaptiveStream: true, dynacast: true });
@@ -1395,6 +1454,9 @@ async function endCall(note = "Conversation ended.", error = false) {
   const call = state.call;
   if (!call) return;
   state.call = null;
+  call.turns.clear();
+  performance.clearMeasures("voice-response");
+  $("citations").replaceChildren();
   call.abort.abort();
   clearTimeout(call.timer);
   clearTimeout(call.setupTimer);

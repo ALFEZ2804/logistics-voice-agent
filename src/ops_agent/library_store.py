@@ -28,7 +28,8 @@ _ERRORS = {
     "documents_not_ready": (409, "No hay documentos listos en la selección."),
     "sample_unavailable": (503, "El ejemplo todavía no está disponible."),
     "sample_has_changed": (409, "El PDF ha cambiado. Versiona el corpus antes de actualizarlo."),
-    "rate_limited": (429, "Se ha alcanzado el límite temporal de llamadas."),
+    "rate_limited": (429, "Se ha alcanzado el límite temporal de uso."),
+    "unauthorized": (401, "El espacio ha caducado o ha sido eliminado."),
 }
 
 

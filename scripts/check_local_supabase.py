@@ -5,46 +5,23 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
-import subprocess
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import httpx
-from pydantic import SecretStr
 
 from ops_agent.config import DocumentSettings
 from ops_agent.ingestion import Lease, _ingest
 from ops_agent.library_store import BUCKET, SupabaseLibrary
-from ops_agent.models import DocumentError, DocumentReservation
+from ops_agent.models import CallRequest, CallSource, DocumentError, DocumentReservation
 from ops_agent.rag.embeddings import EMBEDDING_DIMENSIONS, OpenAIEmbeddings
 from ops_agent.sample_corpus import EXAMPLES
 
 
 def local_config() -> DocumentSettings:
-    installed = shutil.which("supabase")
-    program = (
-        (installed,)
-        if installed
-        else ("npx.cmd" if os.name == "nt" else "npx", "--offline", "--yes", "supabase")
-    )
-    output = subprocess.run(
-        [*program, "status", "-o", "env"], check=True, capture_output=True, timeout=60, text=True
-    ).stdout
-    values = {}
-    for line in output.splitlines():
-        name, sep, value = line.partition("=")
-        if sep:
-            values[name] = value.strip().strip('"')
-    url = values["API_URL"]
-    if urlsplit(url).hostname not in ("localhost", "127.0.0.1", "::1"):
-        raise RuntimeError("La prueba solo admite un Supabase local.")
-    return DocumentSettings(
-        _env_file=None,  # type: ignore[call-arg]
-        supabase_url=url,
-        supabase_publishable_key=values.get("PUBLISHABLE_KEY") or values["ANON_KEY"],
-        supabase_secret_key=SecretStr(values.get("SECRET_KEY") or values["SERVICE_ROLE_KEY"]),
-    )
+    if os.getenv("OPS_LOCAL") != "1":
+        raise RuntimeError("Prepara el entorno desechable con scripts/local.ps1")
+    return DocumentSettings()
 
 
 async def check(settings: DocumentSettings, pdf: bytes) -> None:
@@ -54,7 +31,6 @@ async def check(settings: DocumentSettings, pdf: bytes) -> None:
     if key.count(".") == 2:
         admin["Authorization"] = f"Bearer {key}"
     public = {"apikey": settings.supabase_publishable_key or ""}
-    password = f"Test-{uuid4()}"
     doc_id = uuid4()
     async with httpx.AsyncClient(base_url=settings.supabase_url, timeout=20) as client:
         users: list[UUID] = []
@@ -63,21 +39,11 @@ async def check(settings: DocumentSettings, pdf: bytes) -> None:
         try:
             sessions = []
             for _ in range(2):
-                auth = {"email": f"document-test-{uuid4()}@example.com", "password": password}
-                created = await client.post(
-                    "/auth/v1/admin/users",
-                    headers=admin,
-                    json={
-                        **auth,
-                        "email_confirm": True,
-                    },
-                )
-                created.raise_for_status()
-                users.append(UUID(created.json()["id"]))
-                signed_in = await client.post(
-                    "/auth/v1/token", headers=public, params={"grant_type": "password"}, json=auth
-                )
+                signed_in = await client.post("/auth/v1/signup", headers=public, json={})
                 signed_in.raise_for_status()
+                user = signed_in.json()["user"]
+                assert user["is_anonymous"]
+                users.append(UUID(user["id"]))
                 bearer = f"Bearer {signed_in.json()['access_token']}"
                 assert await store.authenticate(bearer) == users[-1]
                 sessions.append({**public, "Authorization": bearer})
@@ -142,6 +108,27 @@ async def check(settings: DocumentSettings, pdf: bytes) -> None:
             original.raise_for_status()
             assert original.content == pdf
             print("Ingesta hasta ready y descarga firmada verificadas", flush=True)
+            request = CallRequest(source=CallSource.LIBRARY, document_ids=[doc_id])
+            room = f"web-docs-{uuid4()}"
+            try:
+                await store.create_call(users[1], request, room, str(uuid4()), "")
+            except DocumentError as exc:
+                assert exc.status == 404
+            else:
+                raise AssertionError("El segundo usuario reservó una fuente ajena.")
+            call_id = await store.create_call(users[0], request, room, str(uuid4()), "")
+            assert await store.claim(room, call_id)
+            scope = {"p_id": str(call_id), "p_room": room}
+            assert (await store.rpc("active_call_scope", **scope))["private"]
+            matches = await store.rpc(
+                "selected_matches", **scope, p_positions=[1], p_query="", p_page=2
+            )
+            assert matches and all(item["page"] == 2 for item in matches)
+            await store.rpc("close_workspace", p_owner=str(users[0]))
+            assert await store.rpc("active_call_scope", **scope) is None
+            assert not await store.search(room, call_id, "devolución", None)
+            print("Selección, página y revocación verificadas", flush=True)
+            assert not await store.list_documents(users[0])
         finally:
             if users:
                 try:
@@ -170,6 +157,5 @@ if __name__ == "__main__":
         KeyError,
         AssertionError,
         OSError,
-        subprocess.SubprocessError,
     ) as failure:
         raise SystemExit(f"Integración interrumpida: {type(failure).__name__}") from None

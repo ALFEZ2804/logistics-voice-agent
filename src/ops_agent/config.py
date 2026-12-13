@@ -7,9 +7,11 @@ Así, la web puede arrancar con solo credenciales LiveKit.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
+from typing import Self
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .models import Language
@@ -35,7 +37,7 @@ class LiveKitSettings(BaseSettings):
     """Credenciales mínimas para que la web emita tokens y despache un agente."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=None if os.getenv("OPS_LOCAL") == "1" else ".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -138,8 +140,21 @@ class DocumentSettings(LiveKitSettings):
     supabase_secret_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     document_calls_enabled: bool = False
+    document_demo_trace: bool = False
     document_uploads_enabled: bool = False
     document_ip_hmac_secret: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def local_target(self) -> Self:
+        if os.getenv("OPS_LOCAL") == "1" and (
+            self.supabase_url != "http://127.0.0.1:56321"
+            or not self.supabase_secret_key
+            or not self.supabase_publishable_key
+            or not self.livekit_agent_name.startswith("ops-dev-")
+            or self.document_demo_trace
+        ):
+            raise ValueError("Se requiere Supabase local, claves locales y dispatch ops-dev-")
+        return self
 
     @field_validator(
         "supabase_url",

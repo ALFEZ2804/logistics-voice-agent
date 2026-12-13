@@ -136,3 +136,11 @@ async def test_process_document_without_lease_does_nothing() -> None:
     store = _FakeStore(b"", None)
     assert not await process_document(store, _FakeEmbeddings(), "doc")  # type: ignore[arg-type]
     assert store.finished == {}
+
+
+def test_mvp_fixture_pages() -> None:
+    from mvp_cases import FACTS, fixture_pdf
+
+    for key, (number, fact) in FACTS.items():
+        pages = extract_pdf(fixture_pdf(key)).pages
+        assert pages[number - 1].text.strip() == fact

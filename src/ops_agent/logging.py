@@ -54,7 +54,9 @@ def _redact_secrets(
     return event_dict
 
 
-def configure_logging(*, json_logs: bool = False, level: str = "INFO") -> None:
+def configure_logging(
+    *, json_logs: bool = False, level: str = "INFO", documents: bool = False
+) -> None:
     """Configura structlog y enruta el logging estándar (LiveKit) por la misma cadena.
 
     Args:
@@ -71,7 +73,9 @@ def configure_logging(*, json_logs: bool = False, level: str = "INFO") -> None:
     shared_processors: list[Any] = [
         structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_log_level,
-        structlog.stdlib.ExtraAdder(),
+        # LiveKit incluye user_input incluso en warnings al interrumpir un turno.
+        # En llamadas documentales solo permitimos los campos propios de structlog.
+        *([] if documents else [structlog.stdlib.ExtraAdder()]),
         _redact_secrets,
         timestamper,
         structlog.processors.StackInfoRenderer(),
@@ -108,6 +112,8 @@ def configure_logging(*, json_logs: bool = False, level: str = "INFO") -> None:
     handler.setFormatter(formatter)
 
     root = logging.getLogger()
+    if documents:
+        logging.getLogger("httpx").setLevel(logging.WARNING)
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(level_num)

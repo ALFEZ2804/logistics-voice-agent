@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -24,14 +23,12 @@ from fastapi.staticfiles import StaticFiles
 from livekit import api
 from pydantic import BaseModel, ValidationError
 
-from ..config import DocumentSettings
-from ..ingestion import process_document
+from ..config import DEFAULT_LIVEKIT_AGENT_NAME, DocumentSettings
 from ..library_store import SupabaseLibrary
 from ..logging import get_logger
 from ..models import CallRequest, CallSource, DocumentError, DocumentReservation
 from ..pdf_extract import MAX_EXTRACTED_CHARS, MAX_PDF_BYTES, MAX_PDF_PAGES
 from ..rag.documents import MAX_DOCUMENT_CHUNKS
-from ..rag.embeddings import OpenAIEmbeddings
 from ..sample_corpus import sample_manifest
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -63,6 +60,11 @@ Config = Annotated[DocumentSettings, Depends(get_document_settings)]
 
 
 def get_backend(request: Request, settings: Config) -> SupabaseLibrary:
+    demo = getattr(request.app.state, "demo_store", None)
+    if isinstance(demo, SupabaseLibrary):
+        if request.url.path not in {"/api/sample", "/api/calls"}:
+            raise DocumentError("library_unavailable", "Solo demo de desarrollo.", 403)
+        return demo
     if not settings.supabase_url or not settings.supabase_secret_key:
         raise DocumentError("library_unavailable", "La biblioteca no está configurada.", 503)
     return SupabaseLibrary(settings, request.app.state.http_client)
@@ -128,8 +130,23 @@ def _scope(request: Request, settings: DocumentSettings, source: CallSource) -> 
     ).hexdigest()
 
 
+def _unsafe_local_dispatch(request: Request, settings: DocumentSettings) -> bool:
+    if (
+        os.getenv("VERCEL") == "1"
+        or settings.livekit_agent_name.strip() != DEFAULT_LIVEKIT_AGENT_NAME
+    ):
+        return False
+    address = request.scope.get("server")
+    host = address[0] if address else request.url.hostname or ""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host.lower().rstrip(".") == "localhost"
+
+
 @app.get("/api/config")
 async def config(request: Request, settings: Config) -> JSONResponse:
+    demo_only = hasattr(request.app.state, "demo_store")
     library_available = bool(
         settings.supabase_url and settings.supabase_publishable_key and settings.supabase_secret_key
     )
@@ -139,7 +156,8 @@ async def config(request: Request, settings: Config) -> JSONResponse:
         else "library_unavailable"
         if not library_available
         else "call_unavailable"
-        if not (
+        if _unsafe_local_dispatch(request, settings)
+        or not (
             settings.livekit_url
             and urlsplit(settings.livekit_url).scheme in ("ws", "wss")
             and settings.livekit_api_key
@@ -154,11 +172,11 @@ async def config(request: Request, settings: Config) -> JSONResponse:
     sample_calls_enabled = sample_calls_error_code is None
     return _response(
         {
-            "supabase_url": settings.supabase_url,
-            "supabase_publishable_key": settings.supabase_publishable_key,
-            "library_available": library_available,
-            "calls_enabled": calls_enabled,
-            "calls_error_code": calls_error_code,
+            "supabase_url": None if demo_only else settings.supabase_url,
+            "supabase_publishable_key": None if demo_only else settings.supabase_publishable_key,
+            "library_available": library_available and not demo_only,
+            "calls_enabled": calls_enabled and not demo_only,
+            "calls_error_code": "library_unavailable" if demo_only else calls_error_code,
             "sample_calls_enabled": sample_calls_enabled,
             "sample_calls_error_code": sample_calls_error_code,
             "uploads_enabled": settings.document_uploads_enabled and library_available,
@@ -222,21 +240,7 @@ async def complete(
     doc_id: UUID, request: Request, settings: Config, store: Backend
 ) -> JSONResponse:
     owner = await _owner(request, store)
-    result = await store.complete(
-        owner, doc_id, uploads_enabled=settings.document_uploads_enabled
-    )
-    if settings.openai_api_key:
-        # Ingesta síncrona en la petición: subir un documento no exige un worker externo
-        # 24/7. Si no termina a tiempo, el documento queda en cola para el worker local
-        # o para el reintento del usuario; la respuesta es la misma de siempre (202).
-        embeddings = OpenAIEmbeddings(
-            settings.openai_api_key.get_secret_value(), request.app.state.http_client
-        )
-        try:
-            async with asyncio.timeout(50):
-                await process_document(store, embeddings, str(doc_id))
-        except (TimeoutError, DocumentError):
-            _log.warning("inline_ingestion_deferred", document_id=str(doc_id))
+    result = await store.complete(owner, doc_id, uploads_enabled=settings.document_uploads_enabled)
     return _response(result, 202)
 
 
@@ -244,6 +248,12 @@ async def complete(
 async def retry(doc_id: UUID, request: Request, store: Backend) -> JSONResponse:
     owner = await _owner(request, store)
     return _response(await store.change(owner, doc_id, "retry"), 202)
+
+
+@app.delete("/api/workspace")
+async def delete_workspace(request: Request, store: Backend) -> JSONResponse:
+    owner = await _owner(request, store)
+    return _response(await store.rpc("close_workspace", p_owner=str(owner)), 202)
 
 
 @app.delete("/api/documents/{doc_id}")
@@ -263,14 +273,25 @@ async def create_call(request: Request, settings: Config) -> JSONResponse:
     call = await _model(request, CallRequest)
     if not settings.document_calls_enabled:
         raise DocumentError("calls_disabled", "Las llamadas documentales están desactivadas.", 503)
+    if _unsafe_local_dispatch(request, settings):
+        raise DocumentError("call_unavailable", "Usa el arranque aislado de desarrollo.", 503)
     url, key, secret = settings.livekit_url, settings.livekit_api_key, settings.livekit_api_secret
     if not url or urlsplit(url).scheme not in ("ws", "wss") or not key or not secret:
         raise DocumentError("call_unavailable", "Falta la configuración de LiveKit.", 503)
     store = get_backend(request, settings)
+    demo_only = hasattr(request.app.state, "demo_store")
+    if demo_only and call.source != CallSource.SAMPLE:
+        raise DocumentError("library_unavailable", "Solo demo de desarrollo.", 403)
     owner = await _owner(request, store) if call.source == CallSource.LIBRARY else None
-    room, identity = f"web-docs-{secrets.token_hex(16)}", f"visitor-{secrets.token_hex(16)}"
+    prefix = f"{settings.livekit_agent_name}-" if demo_only else ""
+    room = f"web-docs-{prefix}{secrets.token_hex(16)}"
+    identity = f"visitor-{secrets.token_hex(16)}"
     scope = _scope(request, settings, call.source)
     call_id = await store.create_call(owner, call, room, identity, scope)
+    if demo_only:
+        _log.info(
+            "demo_dispatch", agent=settings.livekit_agent_name, room=room, call_id=str(call_id)
+        )
     token = (
         api.AccessToken(key.get_secret_value(), secret.get_secret_value())
         .with_identity(identity)

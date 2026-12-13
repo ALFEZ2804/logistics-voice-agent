@@ -45,16 +45,7 @@ async def _ingest(store: SupabaseLibrary, embeddings: OpenAIEmbeddings, lease: L
                 lease.sample_sha256 and hashlib.sha256(pdf).hexdigest() != lease.sample_sha256
             ):
                 raise IngestionFailureError("invalid_pdf", "El archivo no coincide con la reserva.")
-            try:
-                extracted = await extract_in_subprocess(pdf)
-            except IngestionFailureError as exc:
-                if exc.code != "invalid_pdf":
-                    raise
-                # En runtimes serverless (Vercel) el spawn del subproceso puede no estar
-                # disponible y se traduce en invalid_pdf; la extracción en hilo reproduce
-                # el mismo error si el PDF es realmente inválido. Los límites de tamaño
-                # ya se aplicaron sobre el payload descargado.
-                extracted = await asyncio.to_thread(extract_pdf, pdf)
+            extracted = await extract_in_subprocess(pdf)
             chunks = chunk_document(extracted.pages, doc_id=lease.id)
             vectors = await embeddings.embed([chunk.text for chunk in chunks])
             by_page: dict[int, list[dict[str, object]]] = {}
@@ -79,9 +70,11 @@ async def _ingest(store: SupabaseLibrary, embeddings: OpenAIEmbeddings, lease: L
         error = "processing_timeout"
     except (EmbeddingError, OSError):
         error = "provider_unavailable"
-    await store.rpc(
+    published = await store.rpc(
         "finish_ingestion", p_id=lease.id, p_lease=lease.lease_id, p_pages=pages, p_error=error
     )
+    if published is False:
+        _log.warning("ingestion_lease_discarded")
     if error is not None:
         _log.warning("ingestion_attempt_failed", code=error)
 
@@ -91,8 +84,6 @@ async def process_document(
 ) -> bool:
     """Procesa un documento ya subido reclamando su lease; False si no estaba en cola.
 
-    Lo usa la web para ingestar en la propia petición de subida (sin worker externo)
-    y el worker en segundo plano como respaldo cuando no hay lease disponible.
     """
     lease = await store.rpc("claim_ingestion", p_only=[document_id])
     if lease is None:
@@ -107,11 +98,19 @@ async def run_worker(store: SupabaseLibrary, embeddings: OpenAIEmbeddings) -> No
         try:
             if monotonic() >= next_cleanup:
                 next_cleanup = monotonic() + 60
-                for row in await store.rpc("cleanup_documents"):
+                pending = await store.rpc("cleanup_documents")
+                for row in pending:
                     try:
                         await store.remove(row["id"], row["storage_path"])
                     except DocumentError:
                         _log.warning("storage_cleanup_unavailable")
+                metrics = await store.rpc("ingestion_metrics")
+                _log.info(
+                    "cleanup_cycle",
+                    pending_purge=metrics["pending_purge"],
+                    waiting=metrics["waiting"],
+                    oldest_seconds=metrics["oldest_seconds"],
+                )
             lease = await store.rpc("claim_ingestion", p_only=None)
             if lease is not None:
                 await _ingest(store, embeddings, Lease.model_validate(lease))

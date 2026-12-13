@@ -95,7 +95,7 @@ async def extract_in_subprocess(pdf: bytes) -> ExtractedDocument:
             process.kill()
             await process.wait()
     if process.returncode:
-        raise IngestionFailureError("invalid_pdf", "No se pudo leer el PDF.")
+        raise IngestionFailureError("ingestion_unavailable", "El extractor no está disponible.")
     result = json.loads(output)
     if "error" in result:
         raise IngestionFailureError(result["error"], result["message"])

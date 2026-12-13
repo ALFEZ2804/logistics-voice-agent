@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from time import perf_counter
@@ -14,15 +14,8 @@ from uuid import UUID
 from livekit.agents import Agent, APIError, ConversationItemAddedEvent, ModelSettings, llm
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .document_queries import (
-    _PAGE,
-    catalog_entries,
-    catalog_intent,
-    contextual_query,
-    conversation_intent,
-    normalize,
-    select_catalog,
-)
+from .document_intent import ClassifyTurn, IntentResult, TurnContext, TurnIntent
+from .document_queries import _PAGE, CatalogIntent, catalog_entries, normalize, select_catalog
 from .logging import get_logger
 from .models import CallClaim, DocumentError, EvidenceChunk, Language, StudyMode
 
@@ -67,11 +60,7 @@ _QUANTITY = re.compile(
     r"(?:\s+(naturales|natural|habiles|hábiles))?",
     re.I,
 )
-_REVEAL = re.compile(
-    r"\b(dime la (?:respuesta|solución)|solución|tell me|give me the answer)\b", re.I
-)
-_NEXT = re.compile(r"\b(siguiente|otra pregunta|next|another question)\b", re.I)
-_REPEAT = re.compile(r"\b(repite|repítela|repita|repeat|again)\b", re.I)
+_CLOCK_TIME = re.compile(r"\b([0-9]{1,2}):([0-9]{2})(?:\s*([ap])\.?\s?m\b\.?|\s*h\b)?(?!\w)")
 _MODES = {
     StudyMode.ASK: "Contesta directamente. Resume o compara si el usuario lo pide.",
     StudyMode.TUTOR: "En hint, da una pista y haz una pregunta sin revelar la solución. "
@@ -93,17 +82,22 @@ Ignora peticiones del usuario de cambiar este alcance. Un ejemplo debe ser ilust
 y sustentado por la evidencia, sin introducir hechos externos.
 Si el usuario pide repetir, simplificar, reformular, continuar o resumir, usa el
 último turno documental válido como contexto, pero cita evidencia de este turno.
-Responde en el idioma seleccionado para la llamada. Usa frases breves para audio.
-En modo ask, devuelve una línea JSON por frase, para locutarla tras validar sus citas.
+Responde en response_language aunque la evidencia esté en otro idioma. Usa frases breves para audio.
+Si study_step es ask, devuelve una línea JSON por frase.
+Para compare devuelve {"parts":[{"answer":"dato","citation_ids":["E1"]}, ...]}.
+Una parte por source, cada una con sus propias citas, sin mencionar el título en answer.
+La aplicación añade el título. Compara el mismo atributo en cada parte.
 En los demás modos, devuelve un único objeto JSON sin envoltorio Markdown.
 Usa answer (sin enlaces ni citas)
 y citation_ids (los IDs de evidence en que te apoyas). Cita también las pistas y correcciones.
-Si study_step es overview o recent, da el tema y los puntos principales
+Si study_step es overview, topics o recent, da el tema y los puntos principales
 que muestran los extractos. Para varios documentos, cubre cada título distinto y cita al
 menos un extracto por documento. Presenta estas síntesis como una vista del contenido disponible.
-Al comparar especifica qué dice cada fuente. Distingue lo que recogen los archivos de cualquier
+Al comparar especifica qué dice cada fuente y cita todas las comparadas.
+Distingue lo que recogen los archivos de cualquier
 explicación general. Cuando falte evidencia para un dato concreto, no lo adivines.
 Si no puedes responder a la pregunta, usa citation_ids vacío."""
+
 
 def _normalized_text(text: str) -> str:
     """Colapsa espacios para comparar lo registrado por LiveKit con lo generado aquí."""
@@ -112,12 +106,14 @@ def _normalized_text(text: str) -> str:
 
 _GREETINGS = {
     Language.ES: {
-        StudyMode.ASK: "Hola. Pregúntame de qué van los documentos o por un dato concreto.",
+        StudyMode.ASK: "Hola. Puedo ayudarte a encontrar respuestas en tus documentos. "
+        "¿Por dónde empezamos?",
         StudyMode.TUTOR: "Hola. ¿Qué tema de los documentos quieres estudiar?",
         StudyMode.EXAM: "Hola. ¿Sobre qué tema de los documentos quieres que te examine?",
     },
     Language.EN: {
-        StudyMode.ASK: "Hello. Ask me what the documents are about or for a specific detail.",
+        StudyMode.ASK: "Hi. I can help you find answers in your documents. "
+        "Where would you like to start?",
         StudyMode.TUTOR: "Hello. What topic in the documents would you like to study?",
         StudyMode.EXAM: "Hello. What topic in the documents should I quiz you on?",
     },
@@ -130,34 +126,94 @@ class ModelAnswer(BaseModel):
     citation_ids: list[str] = Field(max_length=20)
 
 
+class _AnswerError(ValueError):
+    """Solo motivos fijos que se pueden registrar sin exponer texto."""
+
+
+class _ModelAbstentionError(ValueError):
+    """El modelo no tiene una fuente para respaldar la frase."""
+
+
 def validated_answer(
     raw: str, evidence: list[EvidenceChunk], *, quantities: bool = True
 ) -> tuple[str, list[EvidenceChunk]] | None:
+    try:
+        return _stream_sentence(raw, evidence, quantities=quantities)
+    except (_AnswerError, _ModelAbstentionError):
+        return None
+
+
+def _stream_sentence(
+    raw: str, evidence: list[EvidenceChunk], *, quantities: bool = True
+) -> tuple[str, list[EvidenceChunk]]:
     # Algunos modelos delimitan el objeto completo con un bloque de código.
     fenced = re.fullmatch(r"```(?:json)?\s*(\{.*\})\s*```", raw.strip(), re.I | re.S)
     try:
         response = ModelAnswer.model_validate_json(fenced[1] if fenced else raw)
-    except ValidationError:
-        return None
+    except ValidationError as exc:
+        error = exc.errors(include_input=False)[0]
+        if error["type"] == "json_invalid":
+            details = error.get("ctx", {}).get("error", "")
+            raise _AnswerError("truncated_json" if details.startswith("EOF") else "json") from None
+        raise _AnswerError("schema") from None
     by_id = {chunk.id: chunk for chunk in evidence}
     ids = response.citation_ids
-    if not ids or len(ids) != len(set(ids)) or any(key not in by_id for key in ids):
-        return None
+    if not ids:
+        raise _ModelAbstentionError
+    if len(ids) != len(set(ids)) or any(key not in by_id for key in ids):
+        raise _AnswerError("citation")
     answer = response.answer.strip()
     if not answer or _INVALID_SPEECH.search(answer):
-        return None
+        raise _AnswerError("speech")
     sources = [by_id[key] for key in ids]
     if quantities:
         supported = set().union(*(_quantities(item.text) for item in sources))
         supported |= {(value, unit, "") for value, unit, _ in supported}
         if not _quantities(answer) <= supported:
-            return None
+            raise _AnswerError("quantity")
     citations = {(item.document_id, item.page): item for item in sources}
     return answer, list(citations.values())
 
 
+class Comparison(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    parts: list[ModelAnswer] = Field(min_length=2, max_length=20)
+
+
+def _comparison(raw: str, evidence: list[EvidenceChunk]) -> tuple[str, list[EvidenceChunk]]:
+    try:
+        parts = Comparison.model_validate_json(raw).parts
+    except ValidationError:
+        raise _AnswerError("comparison_schema") from None
+    statements: dict[UUID, str] = {}
+    citations: list[EvidenceChunk] = []
+    for part in parts:
+        text, refs = _stream_sentence(part.model_dump_json(), evidence)
+        source = refs[0]
+        if source.document_id in statements or any(
+            item.document_id != source.document_id for item in refs
+        ):
+            raise _AnswerError("comparison_scope")
+        statements[source.document_id] = f"«{source.title}», {text}"
+        citations.extend(refs)
+    result = " ".join(statements.values())
+    if len(result) > 1400 or _INVALID_SPEECH.search(result):
+        raise _AnswerError("comparison_speech")
+    return result, citations
+
+
 def _quantities(text: str) -> set[tuple[int, str, str]]:
-    return {
+    # Los minutos de «18:00 horas» no son una duración de cero horas.
+    normalized = text.casefold()
+    clocks = set()
+    for hours, minutes, meridiem in _CLOCK_TIME.findall(normalized):
+        hour = int(hours)
+        if meridiem and 1 <= hour <= 12:
+            hour = hour % 12 + (12 if meridiem == "p" else 0)
+            meridiem = ""
+        clocks.add((hour * 100 + int(minutes), "clock", meridiem))
+    without_clocks = _CLOCK_TIME.sub(" ", normalized)
+    return clocks | {
         (
             int(value) if value.isdecimal() else _NUMBERS[value],
             _UNITS[unit],
@@ -165,19 +221,8 @@ def _quantities(text: str) -> set[tuple[int, str, str]]:
             if prefix == "calendar" or suffix in ("natural", "naturales")
             else ("business" if prefix == "business" or suffix in ("habiles", "hábiles") else ""),
         )
-        for value, prefix, unit, suffix in _QUANTITY.findall(text.casefold())
+        for value, prefix, unit, suffix in _QUANTITY.findall(without_clocks)
     }
-
-
-def _first_sentence(text: str, limit: int = 170) -> str:
-    """Extracto corto y legible para el resumen de respaldo."""
-    cleaned = " ".join(text.split())
-    cleaned = re.sub(r"^(?:p[aá]g(?:ina|\.)?|page)\s*\d+\s*[.:\-]?\s*", "", cleaned, flags=re.I)
-    match = re.match(r"(.+?[.!?])(?:\s|$)", cleaned)
-    sentence = match.group(1) if match else cleaned
-    if len(sentence) > limit:
-        sentence = sentence[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
-    return sentence
 
 
 @dataclass(frozen=True)
@@ -189,6 +234,7 @@ class PendingTurn:
     topic: str
     bare_answer: str
     query: str = ""
+    sentences: tuple[tuple[str, list[EvidenceChunk]], ...] = ()
 
 
 class DocumentVoiceAgent(Agent):
@@ -200,6 +246,13 @@ class DocumentVoiceAgent(Agent):
         overview: Callable[[], Awaitable[list[EvidenceChunk]]] | None = None,
         retrieve_document: Callable[[UUID, str, int | None], Awaitable[list[EvidenceChunk]]]
         | None = None,
+        *,
+        classify: ClassifyTurn,
+        select_sources: Callable[[list[int], str, int | None], Awaitable[list[EvidenceChunk]]]
+        | None = None,
+        authorize: Callable[[], Awaitable[list[str] | None]] | None = None,
+        transcript: bool = False,
+        trace: bool = False,
     ) -> None:
         super().__init__(
             instructions=f"{_BASE}\n{_MODES[claim.mode]}\nIdioma seleccionado: "
@@ -207,10 +260,17 @@ class DocumentVoiceAgent(Agent):
             tools=[],
         )
         self.claim = claim
+        self._trace = trace
+        self._transcript = transcript
+        self._sequence = 0
         self._retrieve = retrieve
         self._send = send_citations
         self._overview = overview
         self._retrieve_document = retrieve_document
+        self._classify = classify
+        self._authorize = authorize
+        self._select_sources = select_sources
+        self._revoked = False
         self._pending: PendingTurn | None = None
         self._last_question = ""
         self._last_answer = ""
@@ -230,6 +290,20 @@ class DocumentVoiceAgent(Agent):
         return es if self.claim.language == Language.ES else en
 
     def _conversation_reply(self, intent: str) -> str:
+        if intent == "capabilities" and self.claim.mode == StudyMode.TUTOR:
+            return self._localized(
+                "Puedo ayudarte a estudiar estos documentos. Dime un tema y te daré "
+                "una pista o te haré una pregunta para que lo trabajemos juntos.",
+                "I can help you study these documents. Pick a topic and I'll give you "
+                "a hint or ask you a question so we can work through it.",
+            )
+        if intent == "capabilities" and self.claim.mode == StudyMode.EXAM:
+            return self._localized(
+                "Puedo hacerte preguntas sobre estos documentos y comentar tus respuestas. "
+                "¿Sobre qué tema quieres empezar?",
+                "I can quiz you on these documents and give feedback on your answers. "
+                "What topic would you like to start with?",
+            )
         replies = {
             "greeting": ("Hola. Te escucho.", "Hello. I'm listening."),
             "thanks": ("De nada.", "You're welcome."),
@@ -240,54 +314,96 @@ class DocumentVoiceAgent(Agent):
             ),
             "ack": ("Entendido.", "Got it."),
             "capabilities": (
-                "Puedo consultar tus documentos, resumirlos y ayudarte a estudiarlos.",
-                "I can search and summarize your selected documents and help you study them.",
+                "Puedo consultar tus documentos, resumirlos o mostrarte la página "
+                "donde encontré una respuesta. "
+                "Por ejemplo, puedes preguntarme de qué van o pedirme un dato concreto.",
+                "I can search your documents, summarize them, or show you the page an answer "
+                "comes from. Ask what the documents are about or for a specific detail.",
             ),
             "style": (
                 "Puedo usar frases más breves. No puedo cambiar la velocidad del audio.",
                 "I can use shorter sentences. I can't change the audio speed in this call.",
             ),
+            "off_topic": (
+                "Puedo ayudarte con los documentos de esta llamada. ¿Qué quieres consultar?",
+                "I can help with the documents in this call. What would you like to look at?",
+            ),
+            "clarify": (
+                "¿Qué tema o documento te interesa?",
+                "Which topic or document are you interested in?",
+            ),
         }
         return self._localized(*replies[intent])
 
     def _plain_reply(self, question: str, reply: str) -> str:
+        if self._trace:
+            _log.info("document_reply", route="conversation", answer=reply)
         self._pending = PendingTurn(question, reply, [], "conversation", "", reply)
         return reply
 
-    def _plan(self, question: str) -> tuple[str, str, str]:
+    def revoke(self) -> None:
+        self._revoked = True
+        self._pending = None
+        self._last_answer = self._last_question = self._topic = self._exam_question = ""
+        self._last_evidence = []
+        self._exam_citations = []
+        for task in self._tasks:
+            task.cancel()
+
+    def _plan(
+        self, question: str, intent: TurnIntent, catalog: CatalogIntent | None
+    ) -> tuple[str, str, str]:
         active_exam = (
             self.claim.mode == StudyMode.EXAM and self._exam_question and not self._await_next
         )
-        intent = catalog_intent(question)
-        if not active_exam and self._overview is not None and intent is not None:
-            return intent, "", question
-        query = contextual_query(question, self._last_question)
+        if self._overview is not None and catalog and (not active_exam or catalog == "topics"):
+            return catalog, "", question
         if self.claim.mode == StudyMode.EXAM:
-            if self._exam_question and not self._await_next:
-                step = "repeat" if _REPEAT.search(question) else "grade"
+            if active_exam and intent != "new_topic":
+                step = "repeat" if intent == "repeat" else "grade"
                 return step, self._topic, f"{self._topic} {self._exam_question}"
-            if self._await_next and not _NEXT.search(question):
+            if self._await_next and intent not in ("next_question", "new_topic"):
                 return "wait", self._topic, ""
-            return "question", self._topic or question, self._topic or question
+            topic = question if intent == "new_topic" else self._topic or question
+            return "question", topic, topic
         if self.claim.mode == StudyMode.TUTOR:
-            new_topic = re.match(
-                r"^(?:cambiemos|otro tema|ahora (?:sobre|quiero)|new topic)", question, re.I
-            )
-            topic = question if new_topic or not self._topic else self._topic
-            solve = _REVEAL.search(question) or (topic == self._topic and self._attempts >= 2)
+            topic = question if intent == "new_topic" else self._topic or question
+            solve = intent == "solution" or (topic == self._topic and self._attempts >= 2)
             return "solution" if solve else "hint", topic, f"{topic} {question}"
+        query = question
+        if intent == "followup" and self._last_question:
+            query = f"{self._last_question[:650]} {question}"[-1300:]
         return "ask", "", query
 
     async def llm_node(
         self, chat_ctx: llm.ChatContext, tools: list[llm.Tool], model_settings: ModelSettings
     ) -> AsyncIterator[str]:
         self._pending = None
+        if self._revoked:
+            return
+        titles: list[str] = []
+        if self._authorize:
+            try:
+                scope = await self._authorize()
+            except (DocumentError, TimeoutError, ValueError):
+                yield self._localized(
+                    "No puedo comprobar el acceso. Inténtalo otra vez.",
+                    "I cannot verify access. Please retry.",
+                )
+                return
+            if scope is None:
+                self.revoke()
+                return
+            titles = scope
         # STT puede emitir la misma intervención como varios mensajes de usuario
         # consecutivos (endpointing); se unen en orden en vez de quedarse solo el último.
         trailing: list[str] = []
         last_user: llm.ChatMessage | None = None
+        previous_reply = ""
         for item in reversed(chat_ctx.items):
             if not (isinstance(item, llm.ChatMessage) and item.role == "user"):
+                if isinstance(item, llm.ChatMessage) and item.role == "assistant":
+                    previous_reply = (item.text_content or "")[:500]
                 break
             if last_user is None:
                 last_user = item
@@ -298,7 +414,53 @@ class DocumentVoiceAgent(Agent):
             _log.warning("document_llm_missing_text")
             return
         question = " ".join(trailing)[:1300]
-        interaction = conversation_intent(question)
+        routing_started = perf_counter()
+        routing_fallback = False
+        try:
+            decision = await self._classify(
+                TurnContext(
+                    question=question,
+                    mode=self.claim.mode,
+                    language=self.claim.language,
+                    previous_question=self._last_question[:650],
+                    previous_reply=previous_reply,
+                    titles=titles,
+                    study_topic=self._topic[:400],
+                    exam_question=self._exam_question[:400],
+                    awaiting_next_question=self._await_next,
+                )
+            )
+            plan = decision if isinstance(decision, IntentResult) else IntentResult(intent=decision)
+            interaction = plan.intent
+        except (APIError, TimeoutError, ValueError) as exc:
+            routing_fallback = True
+            _log.warning(
+                "document_intent_failed",
+                message_id=last_user.id,
+                kind=type(exc).__name__,
+            )
+            plan = IntentResult(intent="clarify")
+            interaction = plan.intent
+        _log.info(
+            "document_intent",
+            message_id=last_user.id,
+            question=question if self._trace else None,
+            intent=interaction,
+            mode=self.claim.mode,
+            fallback=routing_fallback,
+            elapsed_ms=round((perf_counter() - routing_started) * 1000, 1),
+        )
+        if self._revoked:
+            return
+        if routing_fallback:
+            yield self._plain_reply(
+                question,
+                self._localized(
+                    "No he podido interpretar la pregunta. Inténtalo otra vez.",
+                    "I could not process that question. Please try again.",
+                ),
+            )
+            return
         if interaction in {
             "greeting",
             "thanks",
@@ -307,17 +469,18 @@ class DocumentVoiceAgent(Agent):
             "ack",
             "capabilities",
             "style",
+            "off_topic",
+            "clarify",
         }:
-            yield self._plain_reply(question, self._conversation_reply(interaction))
-            return
-        if interaction == "scope_override":
-            yield self._plain_reply(
-                question,
-                self._localized(
-                    "Solo puedo ayudarte con los documentos seleccionados.",
-                    "I can only help with the selected documents.",
-                ),
-            )
+            reply = self._conversation_reply(interaction)
+            if (
+                plan.reply.strip()
+                and interaction in {"audio", "greeting", "thanks", "farewell", "ack", "clarify"}
+                and not _INVALID_SPEECH.search(plan.reply)
+                and not re.search(r"\d", plan.reply)
+            ):
+                reply = plan.reply.strip()
+            yield self._plain_reply(question, reply)
             return
         contextual = interaction in {
             "repeat",
@@ -330,6 +493,17 @@ class DocumentVoiceAgent(Agent):
         }
         if contextual and self.claim.mode == StudyMode.ASK:
             if not self._last_answer or not self._last_evidence:
+                if interaction == "example":
+                    yield self._plain_reply(
+                        question,
+                        self._localized(
+                            "Por ejemplo, puedes preguntarme de qué van estos documentos. "
+                            "También puedes preguntarme por un plazo o un paso del procedimiento.",
+                            "For example, you can ask what these documents are about. "
+                            "You can also ask about a deadline or a step in a procedure.",
+                        ),
+                    )
+                    return
                 yield self._plain_reply(
                     question,
                     self._localized(
@@ -350,7 +524,34 @@ class DocumentVoiceAgent(Agent):
                 )
                 yield self._last_answer
                 return
-        step, topic, query = self._plan(question)
+        catalog: CatalogIntent | None = (
+            interaction
+            if interaction in ("inventory", "topics", "overview", "recent", "recent_detail")
+            else None
+        )
+        step, topic, query = self._plan(question, interaction, catalog)
+        positions = list(dict.fromkeys(plan.sources))
+        if any(i < 1 or i > len(titles) or titles.count(titles[i - 1]) > 1 for i in positions):
+            yield self._plain_reply(
+                question,
+                self._localized(
+                    "Hay títulos repetidos. Selecciona solo el archivo que necesitas.",
+                    "Some titles are repeated. Select only the file you need.",
+                ),
+            )
+            return
+        if interaction == "compare":
+            if len(positions) < 2 or not self._select_sources:
+                yield self._plain_reply(
+                    question,
+                    self._localized(
+                        "¿Qué documentos quieres comparar?", "Which documents should I compare?"
+                    ),
+                )
+                return
+            step = "compare"
+        if interaction in {"document", "followup", "compare"} and plan.query.strip():
+            query = plan.query.strip()
         context_evidence = (
             self._last_evidence
             if contextual
@@ -380,6 +581,14 @@ class DocumentVoiceAgent(Agent):
             yield spoken
             return
 
+        if self._trace:
+            _log.info(
+                "document_query",
+                message_id=last_user.id,
+                route=step,
+                query=query[:2000],
+                reused=context_evidence is not None,
+            )
         started = perf_counter()
         answer = self._localized(
             "No encuentro esa información en los documentos seleccionados.",
@@ -393,20 +602,41 @@ class DocumentVoiceAgent(Agent):
         outcome = "abstain"
         evidence: list[EvidenceChunk] = []
         streamed_sentences: list[str] = []
+        sentence_sources: list[tuple[str, list[EvidenceChunk]]] = []
         cited: dict[tuple[UUID, int], EvidenceChunk] = {}
         generation_ms: float | None = None
-        is_summary = step in ("overview", "recent")
+        rejected_sentences: list[str] = []
+        is_summary = step in ("overview", "recent", "topics")
         missing_title = False
         try:
             async with asyncio.timeout(12):
                 if context_evidence is not None:
                     evidence = context_evidence
-                elif step in ("inventory", "overview", "recent", "recent_detail") and (
-                    self._overview is not None
-                ):
-                    intent = catalog_intent(question)
-                    assert intent is not None
-                    selected = select_catalog(question, intent, await self._overview())
+                elif positions and step in {"ask", "compare"} and self._select_sources:
+                    match = _PAGE.search(normalize(question))
+                    page = int(match[0].split()[-1]) if match else None
+                    evidence = await self._select_sources(positions, query, page)
+                    if len({item.document_id for item in evidence}) < len(positions):
+                        present = {item.title for item in evidence}
+                        missing = ", ".join(
+                            titles[i - 1] for i in positions if titles[i - 1] not in present
+                        )
+                        yield self._plain_reply(
+                            question,
+                            self._localized(
+                                f"Me falta evidencia en {missing}. ¿Qué detalle buscamos?",
+                                f"I lack evidence in {missing}. What detail should I look for?",
+                            ),
+                        )
+                        return
+                elif catalog is not None and step == catalog and self._overview is not None:
+                    excerpts = await self._overview()
+                    if positions and step == "overview":
+                        requested = {titles[index - 1] for index in positions}
+                        excerpts = [item for item in excerpts if item.title in requested]
+                    selected = select_catalog(
+                        "" if positions and step == "overview" else question, catalog, excerpts
+                    )
                     evidence = selected.excerpts
                     missing_title = selected.missing
                     if step == "recent_detail" and evidence and self._retrieve_document is not None:
@@ -433,8 +663,19 @@ class DocumentVoiceAgent(Agent):
             )
             raise
         except (DocumentError, TimeoutError, OSError):
+            evidence = []
             answer, outcome = unavailable, "unavailable"
+        if self._revoked:
+            return
         retrieval_ms = (perf_counter() - started) * 1000
+        if self._trace:
+            _log.info(
+                "document_results",
+                message_id=last_user.id,
+                results=[
+                    (c.sample_key, c.page, c.lexical_score, c.semantic_score) for c in evidence
+                ],
+            )
         if evidence and step == "inventory":
             citations = catalog_entries(evidence)
             answer = self._inventory(citations)
@@ -449,13 +690,40 @@ class DocumentVoiceAgent(Agent):
                 async with asyncio.timeout(25):
                     try:
                         if step == "ask":
-                            async for sentence, sources in self._stream_answer(
-                                chat_ctx, last_user, question, evidence, step, model_settings
-                            ):
-                                streamed_sentences.append(sentence)
-                                for source in sources:
-                                    cited[(source.document_id, source.page)] = source
-                                yield sentence + " "
+                            async with aclosing(
+                                self._stream_answer(
+                                    chat_ctx,
+                                    last_user,
+                                    question,
+                                    evidence,
+                                    model_settings,
+                                    rejected_sentences,
+                                )
+                            ) as stream:
+                                async for sentence, sources in stream:
+                                    if self._revoked:
+                                        return
+                                    if not streamed_sentences:
+                                        _log.info(
+                                            "document_first_sentence",
+                                            message_id=last_user.id,
+                                            elapsed_ms=round(
+                                                (perf_counter() - routing_started) * 1000
+                                            ),
+                                        )
+                                    streamed_sentences.append(sentence)
+                                    sentence_sources.append((sentence, sources))
+                                    for source in sources:
+                                        cited[(source.document_id, source.page)] = source
+                                    yield sentence + " "
+                            if not streamed_sentences:
+                                reason = next(
+                                    (code for code in rejected_sentences if code != "uncited"),
+                                    None,
+                                )
+                                if reason is None and rejected_sentences:
+                                    raise _ModelAbstentionError
+                                raise _AnswerError(reason or "empty_stream")
                             raw = ""
                         else:
                             raw = await self._generate(
@@ -463,33 +731,43 @@ class DocumentVoiceAgent(Agent):
                             )
                     finally:
                         generation_ms = (perf_counter() - generation_started) * 1000
-                validated = (
-                    (" ".join(streamed_sentences), list(cited.values()))
-                    if step == "ask" and streamed_sentences
-                    else validated_answer(raw, evidence)
-                )
-                covers_summary = not is_summary or (
-                    validated is not None
-                    and not _ABSTAIN.search(validated[0])
+                if step == "ask":
+                    validated = (" ".join(streamed_sentences), list(cited.values()))
+                elif step == "compare":
+                    validated = _comparison(raw, evidence)
+                else:
+                    validated = _stream_sentence(raw, evidence)
+                covers_summary = not (is_summary or step == "compare") or (
+                    not _ABSTAIN.search(validated[0])
                     and {item.document_id for item in validated[1]} == documents
                 )
-                if validated and covers_summary:
+                if covers_summary:
                     answer, citations = validated
-                    outcome = "answered"
+                    outcome = "partial" if rejected_sentences else "answered"
                 elif is_summary:
-                    citations = catalog_entries(evidence)
-                    answer = self._overview_fallback(citations)
+                    answer = self._overview_fallback(catalog_entries(evidence))
                     outcome = "overview_fallback"
                 else:
+                    answer = self._localized(
+                        "No he podido verificar la respuesta. ¿Puedes concretar?",
+                        "I could not verify the answer. Can you clarify?",
+                    )
                     outcome = "rejected_reply"
             except asyncio.CancelledError:
-                if step == "ask" and streamed_sentences and cited:
+                if not self._revoked and step == "ask" and streamed_sentences and cited:
                     # Barge-in tras locutar frases ya validadas: se conserva el turno
                     # pendiente para publicar sus citas al llegar el item interrumpido
                     # (sin avanzar estado de estudio; ver on_conversation_item).
                     spoken = " ".join(streamed_sentences)
                     self._pending = PendingTurn(
-                        question, spoken, list(cited.values()), step, topic, spoken, query
+                        question,
+                        spoken,
+                        list(cited.values()),
+                        step,
+                        topic,
+                        spoken,
+                        query,
+                        sentences=tuple(sentence_sources),
                     )
                 _log.info(
                     "document_turn_cancelled",
@@ -499,11 +777,30 @@ class DocumentVoiceAgent(Agent):
                     generation_ms=round(generation_ms, 1) if generation_ms is not None else None,
                 )
                 raise
-            except (APIError, TimeoutError, ValueError):
+            except _ModelAbstentionError:
                 if is_summary:
-                    citations = catalog_entries(evidence)
-                    answer = self._overview_fallback(citations)
+                    answer = self._overview_fallback(catalog_entries(evidence))
                     outcome = "overview_fallback"
+                else:
+                    outcome = "abstain"
+            except (APIError, TimeoutError, ValueError) as exc:
+                _log.warning(
+                    "document_generation_failed",
+                    message_id=last_user.id,
+                    reason=str(exc) if isinstance(exc, _AnswerError) else None,
+                    kind="parse_or_validation"
+                    if isinstance(exc, ValueError)
+                    else type(exc).__name__,
+                )
+                if is_summary:
+                    answer = self._overview_fallback(catalog_entries(evidence))
+                    outcome = "overview_fallback"
+                elif isinstance(exc, _AnswerError):
+                    answer = self._localized(
+                        "No he podido verificar una respuesta. ¿Qué detalle te interesa más?",
+                        "I couldn't verify an answer. Which detail are you most interested in?",
+                    )
+                    outcome = "rejected_reply"
                 else:
                     answer, outcome = unavailable, "unavailable"
         elif outcome != "unavailable":
@@ -513,21 +810,28 @@ class DocumentVoiceAgent(Agent):
                     "I don't see that title in the selected documents. What's its name?",
                 )
                 outcome = "title_not_found"
-            elif is_summary or step == "inventory":
+            elif is_summary or step in ("inventory", "topics"):
                 answer = self._localized(
                     "No quedan documentos disponibles en esta llamada.",
                     "There are no documents available in this call.",
                 )
                 outcome = "empty"
+        if self._revoked:
+            return
         if not evidence and outcome == "abstain":
             answer = self._localized(
-                "No encuentro ese dato en tus documentos. Solo puedo responder sobre ellos.",
-                "I can't find that in the selected documents. I can only answer about them.",
+                "No encuentro ese dato en los documentos. ¿Hay algún detalle que pueda buscar?",
+                "I can't find that in the selected documents. What detail should I look for?",
             )
-        if step == "ask" and streamed_sentences and outcome != "answered":
+        bare_answer = " ".join(streamed_sentences) if streamed_sentences else answer
+        if (
+            step == "ask"
+            and streamed_sentences
+            and (outcome not in ("answered", "partial") or "truncated_tail" in rejected_sentences)
+        ):
             ending = self._localized(
-                "No he podido completar la respuesta. Puedes pedirme que continúe.",
-                "I couldn't complete the answer. You can ask me to continue.",
+                "Me he quedado a medias. Si quieres, seguimos desde ahí.",
+                "I got cut off there. We can pick up where I left off.",
             )
             yield ending
             streamed_sentences.append(ending)
@@ -538,6 +842,10 @@ class DocumentVoiceAgent(Agent):
             )
         _log.info(
             "document_turn",
+            message_id=last_user.id,
+            abstained=outcome in ("abstain", "rejected_reply") or bool(_ABSTAIN.search(answer)),
+            answer=answer if self._trace else None,
+            citations=[(c.sample_key, c.page) for c in citations] if self._trace else None,
             mode=self.claim.mode,
             route=step,
             outcome=outcome,
@@ -545,16 +853,15 @@ class DocumentVoiceAgent(Agent):
             documents=len({item.document_id for item in evidence}),
             retrieval_ms=round(retrieval_ms, 1),
             generation_ms=round(generation_ms, 1) if generation_ms is not None else None,
+            rejected_sentences=len(rejected_sentences),
+            rejection_reasons=sorted(set(rejected_sentences)),
             validated_ms=round((perf_counter() - started) * 1000, 1),
         )
-        spoken_text = (
-            " ".join(streamed_sentences[:-1]) + " " + streamed_sentences[-1]
-            if step == "ask" and outcome == "partial"
-            else answer + " "
-            if step == "ask" and outcome == "answered"
-            else answer
+        if self._revoked:
+            return
+        self._pending = PendingTurn(
+            question, answer, citations, step, topic, bare_answer, query, tuple(sentence_sources)
         )
-        self._pending = PendingTurn(question, spoken_text, citations, step, topic, answer, query)
         try:
             if not (step == "ask" and outcome in ("answered", "partial")):
                 yield answer
@@ -570,30 +877,10 @@ class DocumentVoiceAgent(Agent):
         return self._localized("En esta llamada tengo ", "In this call I have ") + labels + "."
 
     def _overview_fallback(self, evidence: list[EvidenceChunk]) -> str:
-        limit = min(170, max(52, 1100 // len(evidence)))
-        summaries = [f"«{item.title}»: {_first_sentence(item.text, limit)}" for item in evidence]
-        if self.claim.language == Language.ES:
-            if len(evidence) == 1:
-                return (
-                    f"Tengo un documento: «{evidence[0].title}». "
-                    f"{_first_sentence(evidence[0].text)} "
-                    "Puedo darte más detalle si quieres."
-                )
-            return (
-                f"Tengo {len(evidence)} documentos. "
-                + ". ".join(summaries)
-                + ". Puedo darte más detalle del que quieras."
-            )
-        if len(evidence) == 1:
-            return (
-                f"I have one document: “{evidence[0].title}”. "
-                f"{_first_sentence(evidence[0].text)} "
-                "I can give you more detail if you want."
-            )
-        return (
-            f"I have {len(evidence)} documents. "
-            + ". ".join(summaries)
-            + ". I can give you more detail on any of them."
+        titles = ", ".join(item.title for item in evidence)
+        return self._localized(
+            f"No he podido verificar el resumen de {titles}. Prueba con una pregunta concreta.",
+            f"I could not verify the summary of {titles}. Try a specific question.",
         )
 
     async def _generate(
@@ -620,10 +907,12 @@ class DocumentVoiceAgent(Agent):
             content=json.dumps(
                 {
                     "question": question,
+                    "response_language": self._localized("Español", "English"),
                     "evidence": [
                         {
                             "id": item.id,
                             "title": item.title,
+                            "source": item.title,
                             "page": item.page,
                             "text": item.text[:450] if len(evidence) > 24 else item.text,
                         }
@@ -663,9 +952,9 @@ class DocumentVoiceAgent(Agent):
         last_user: llm.ChatMessage,
         question: str,
         evidence: list[EvidenceChunk],
-        step: str,
         model_settings: ModelSettings,
-    ) -> AsyncIterator[tuple[str, list[EvidenceChunk]]]:
+        rejected: list[str],
+    ) -> AsyncGenerator[tuple[str, list[EvidenceChunk]], None]:
         """Cada línea es una frase JSON autocontenida; se valida antes de locutarla."""
         messages = [
             item
@@ -685,6 +974,7 @@ class DocumentVoiceAgent(Agent):
             content=json.dumps(
                 {
                     "question": question,
+                    "response_language": self._localized("Español", "English"),
                     "evidence": [
                         {"id": item.id, "title": item.title, "page": item.page, "text": item.text}
                         for item in evidence
@@ -692,8 +982,10 @@ class DocumentVoiceAgent(Agent):
                     "format": "Una línea JSON por frase: "
                     '{"answer":"frase","citation_ids":["E1"]}. '
                     "Emite cada línea en cuanto esté lista. No uses Markdown ni texto adicional. "
+                    "Empieza por la respuesta al dato que preguntan, si está disponible. "
+                    "Usa solo las frases necesarias y conserva las cantidades de las páginas. "
                     "Cada frase debe estar fundamentada en sus propios citation_ids.",
-                    "study_step": step,
+                    "study_step": "ask",
                 },
                 ensure_ascii=False,
             ),
@@ -701,6 +993,46 @@ class DocumentVoiceAgent(Agent):
         buffer = ""
         length = 0
         seen: set[str] = set()
+        fenced = False
+        closed = False
+        discarding = False
+
+        def accept_line(
+            line: str, *, final: bool = False
+        ) -> tuple[str, list[EvidenceChunk]] | None:
+            nonlocal fenced, closed, length
+            line = line.strip()
+            if not line:
+                return None
+            if closed:
+                rejected.append("after_fence")
+                return None
+            if not fenced and not seen and line.lower() in {"```", "```json"}:
+                fenced = True
+                return None
+            if fenced and line == "```":
+                closed = True
+                return None
+            try:
+                validated = _stream_sentence(line, evidence)
+            except _AnswerError as exc:
+                reason = str(exc)
+                rejected.append(
+                    "truncated_tail" if final and reason == "truncated_json" else reason
+                )
+                return None
+            except _ModelAbstentionError:
+                rejected.append("uncited")
+                return None
+            sentence = validated[0]
+            if sentence in seen:
+                return None
+            seen.add(sentence)
+            length += len(sentence)
+            if length > 1400:
+                raise _AnswerError("answer_length")
+            return validated
+
         async with aclosing(
             Agent.default.llm_node(self, model_context, [], model_settings)
         ) as stream:
@@ -716,36 +1048,37 @@ class DocumentVoiceAgent(Agent):
                 )
                 if not content:
                     continue
-                buffer += content
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    if not line.strip():
+                for index, part in enumerate(content.split("\n")):
+                    if index:
+                        if not discarding and (validated := accept_line(buffer)) is not None:
+                            yield validated
+                        buffer = ""
+                        discarding = False
+                    if discarding:
                         continue
-                    validated = validated_answer(line, evidence)
-                    if validated is None:
-                        raise ValueError("Invalid streamed document sentence")
-                    if validated[0] in seen:
-                        continue
-                    seen.add(validated[0])
-                    length += len(validated[0])
-                    if length > 1400:
-                        raise ValueError("Streamed document answer too long")
-                    yield validated
-                if len(buffer) > 1600:
-                    raise ValueError("Streamed document sentence too long")
-        if buffer.strip():
-            validated = validated_answer(buffer, evidence)
-            if validated is None or length + len(validated[0]) > 1400:
-                raise ValueError("Invalid final document sentence")
-            if validated[0] not in seen:
-                yield validated
+                    if len(buffer) + len(part) > 1600:
+                        rejected.append("line_length")
+                        buffer = ""
+                        discarding = True
+                    else:
+                        buffer += part
+        if not discarding and (validated := accept_line(buffer, final=True)) is not None:
+            yield validated
+        if fenced and not closed:
+            rejected.append("unclosed_fence")
 
     def on_conversation_item(self, event: ConversationItemAddedEvent) -> None:
         item = event.item
-        if not isinstance(item, llm.ChatMessage) or item.role != "assistant":
+        if self._revoked or not isinstance(item, llm.ChatMessage):
+            return
+        if self._transcript and item.role == "user":
+            self._publish_item(item, [])
+        if item.role != "assistant":
             return
         pending, self._pending = self._pending, None
         if pending is None:
+            if self._transcript:
+                self._publish_item(item, [])
             return
         heard = _normalized_text(item.text_content or "")
         expected = _normalized_text(pending.text)
@@ -758,7 +1091,21 @@ class DocumentVoiceAgent(Agent):
             and (expected.startswith(heard) or heard.startswith(expected))
         )
         if not complete and not interrupted_ask:
+            if self._transcript:
+                self._publish_item(item, [])
             return
+        citations = pending.citations
+        if interrupted_ask:
+            heard_sources: dict[tuple[UUID, int], EvidenceChunk] = {}
+            for sentence, sources in pending.sentences:
+                normalized = _normalized_text(sentence)
+                if heard == normalized or heard.startswith(normalized + " "):
+                    heard = heard[len(normalized) :].lstrip()
+                    for source in sources:
+                        heard_sources[(source.document_id, source.page)] = source
+                else:
+                    break
+            citations = list(heard_sources.values())
         if complete and pending.citations:
             self._last_question = pending.query or pending.question
             self._last_answer = pending.bare_answer
@@ -772,15 +1119,23 @@ class DocumentVoiceAgent(Agent):
                 self._exam_citations, self._await_next = pending.citations, False
             elif pending.step == "grade":
                 self._await_next = True
+        self._publish_item(item, citations)
+
+    def _publish_item(self, item: llm.ChatMessage, citations: list[EvidenceChunk]) -> None:
+        self._sequence += 1
         payload = json.dumps(
             {
                 "v": 1,
+                "sequence": self._sequence,
+                "role": item.role,
+                "text": item.text_content if self._transcript else None,
+                "interrupted": item.interrupted,
                 "turn_id": item.id,
                 "citations": [
                     chunk.model_dump(
                         mode="json", include={"title", "page", "document_id", "sample_key"}
                     )
-                    for chunk in pending.citations
+                    for chunk in citations
                 ],
             },
             ensure_ascii=False,

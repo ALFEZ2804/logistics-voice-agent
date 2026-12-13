@@ -187,7 +187,10 @@ def test_document_voice_profile_keeps_english_and_uses_peninsular_spanish(
     assert cfg.voice_for(None) == cfg.voice_for(Language.EN)
     es = cfg.voice_for(Language.ES)
     assert (es.voice_id, es.model, es.stt_language, es.tts_language) == (
-        "3xATW5paiEuC6JI5e3fg", "eleven_flash_v2_5", "es", "es",
+        "3xATW5paiEuC6JI5e3fg",
+        "eleven_flash_v2_5",
+        "es",
+        "es",
     )
 
 
@@ -230,3 +233,17 @@ def test_redacts_secretstr_values() -> None:
     redacted = redact_event({"payload": SecretStr("hidden")})
     assert redacted["payload"] == "«redacted»"
     assert "hidden" not in str(redacted)
+
+
+def test_isolated_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ops_agent.config import DocumentSettings
+
+    monkeypatch.setenv("OPS_LOCAL", "1")
+    monkeypatch.setenv("SUPABASE_SECRET_KEY", "local")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "local")
+    monkeypatch.setenv("LIVEKIT_AGENT_NAME", "ops-dev-test")
+    monkeypatch.setenv("SUPABASE_URL", "https://remote.invalid")
+    with pytest.raises(ValueError):
+        DocumentSettings(_env_file=None)  # type: ignore[call-arg]
+    monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:56321")
+    assert DocumentSettings(_env_file=None).livekit_agent_name == "ops-dev-test"  # type: ignore[call-arg]

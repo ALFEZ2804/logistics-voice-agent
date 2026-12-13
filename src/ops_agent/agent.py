@@ -15,6 +15,7 @@ tools las leen vía `RunContext[AgentDeps]`.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 
 import httpx
@@ -31,7 +32,7 @@ from livekit.agents import (
 from livekit.agents.types import NOT_GIVEN
 from livekit.plugins import anthropic, deepgram, elevenlabs
 
-from .config import LiveKitSettings, Settings
+from .config import DEFAULT_LIVEKIT_AGENT_NAME, LiveKitSettings, Settings
 from .deps import AgentDeps
 from .logging import configure_logging, get_logger
 from .models import Language
@@ -167,7 +168,7 @@ async def entrypoint(ctx: JobContext) -> None:
     ):
         from .document_job import run_document_job
 
-        configure_logging(json_logs=True, level=settings.log_level)
+        configure_logging(json_logs=True, level=settings.log_level, documents=True)
         await run_document_job(
             ctx,
             lambda language: _build_session(settings, None, document=True, language=language),
@@ -215,10 +216,23 @@ def main() -> None:
     # El worker lee LIVEKIT_URL/API_KEY/API_SECRET de os.environ (dev/start), no del Settings.
     # En local hay que volcar el .env al entorno; en producción las variables se configuran
     # en el entorno del proceso, así que load_dotenv() no necesita encontrar un fichero.
-    load_dotenv()
+    if os.getenv("OPS_LOCAL") == "1":
+        from .config import DocumentSettings
+
+        DocumentSettings()
+    else:
+        load_dotenv()
     settings = LiveKitSettings()
     options = WorkerOptions(entrypoint_fnc=entrypoint, agent_name=settings.livekit_agent_name)
     if "dev" in sys.argv:
+        if (
+            settings.livekit_agent_name.strip() == DEFAULT_LIVEKIT_AGENT_NAME
+            or os.environ.get("LIVEKIT_AGENT_NAME_OVERRIDE")
+        ):
+            raise SystemExit(
+                "Dispatch reservado al hosting. Usa python -m ops_agent.dev "
+                "o configura un LIVEKIT_AGENT_NAME exclusivo de desarrollo."
+            )
         # En `dev` el pool arranca con 0 procesos calientes: el primer job paga el arranque
         # completo y en una máquina cargada supera el timeout del navegador. En `start`
         # (producción) se mantiene el valor por defecto del SDK.

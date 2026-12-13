@@ -20,6 +20,12 @@
   --mono: "Space Mono", ui-monospace, "SFMono-Regular", monospace;
 }
 
+#citations { max-height: 32vh; overflow-y: auto; }
+.transcript-turn { min-width: 0; overflow-wrap: anywhere; padding: 8px 0; }
+.transcript-turn strong { color: var(--amber-soft); font-size: 12px; }
+.transcript-turn p { margin: 6px 0; line-height: 1.5; }
+.transcript-turn .sources-list { max-height: none; }
+
 * { box-sizing: border-box; }
 
 html { scroll-behavior: smooth; }

@@ -17,15 +17,14 @@
     <p>To answer by voice, LiveKit carries audio and citations, Deepgram transcribes
       your voice, Anthropic receives the question, the turn context and the retrieved
       fragments, and ElevenLabs receives the text it will speak. The application
-      keeps the conversation and study state in the session.</p>
+      keeps the transcript and citations only during this call.</p>
     <p>The deployed library uses Supabase anonymous sessions (no email or password
       is collected), PDFs and their indexes. OpenAI receives fragment and question
       text to build embeddings.
-      The demo on this machine stores the PDF and index in SQLite. The sample
+      The sample
       uses fictional PDFs.</p>
     <h2>Deletion and retention</h2>
-    <p>Private PDFs expire after 30 days. You can delete them earlier from the
-      library. The application excludes them from searches and removes the file
+    <p>Private PDFs expire on the date shown in your library (30 days by default). You can delete a PDF or the entire workspace earlier. Clearing browser data loses access to this anonymous session. The application excludes them from searches and removes the file
       when any active upload authorization expires. Already-issued read links
       may last up to a minute. Providers, logs and backups may have their own periods.</p>
     <p>Use fictional, public or expressly shareable material. Avoid personal data

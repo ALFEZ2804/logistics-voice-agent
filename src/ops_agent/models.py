@@ -62,6 +62,8 @@ class CallRequest(BaseModel):
 
     @model_validator(mode="after")
     def valid_selection(self) -> CallRequest:
+        if self.mode != StudyMode.ASK:
+            raise ValueError("Solo se admiten consultas documentales.")
         ids = self.document_ids
         if ids is not None and (
             self.source == CallSource.SAMPLE or not 1 <= len(ids) <= 20 or len(set(ids)) != len(ids)

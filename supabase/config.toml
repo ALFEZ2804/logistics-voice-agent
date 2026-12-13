@@ -1,11 +1,14 @@
 # Configuración mínima para el entorno local. Supabase CLI rellena los valores
 # restantes al ejecutar ``supabase init``/``supabase start``.
-project_id = "livekit-ops-agent"
+project_id = "ops-mvp-local"
 
 [api]
+port = 56321
 enabled = true
 
 [db]
+port = 56322
+shadow_port = 56320
 major_version = 15
 
 [storage]
@@ -13,4 +16,8 @@ enabled = true
 
 [auth]
 enabled = true
-enable_signup = false
+enable_signup = true
+enable_anonymous_sign_ins = true
+
+[auth.email]
+enabled = false

@@ -59,10 +59,11 @@ def bm25() -> Bm25Retriever:
 
 @pytest.fixture(scope="module")
 def embedding() -> EmbeddingRetriever:
-    # The model downloads on first use; offline (CI) it isn't there and the case is skipped.
-    # A code bug in the happy path shows up when run with the model cached.
+    # FastEmbed otherwise retries a missing local cache against the network.
     try:
-        return EmbeddingRetriever(CORPUS)
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("HF_HUB_OFFLINE", "1")
+            return EmbeddingRetriever(CORPUS)
     except Exception as exc:
         pytest.skip(f"EmbeddingRetriever not available offline (model/network): {exc}")
 

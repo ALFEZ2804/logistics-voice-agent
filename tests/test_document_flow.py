@@ -11,6 +11,34 @@ from ops_agent.rag.documents import DocumentPage, chunk_document
 from ops_agent.web.server import app, get_document_settings
 
 
+@pytest.mark.asyncio
+async def test_complete_only_enqueues_even_with_embeddings_key(client: httpx.AsyncClient) -> None:
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from pydantic import SecretStr
+
+    from ops_agent.library_store import SupabaseLibrary
+    from ops_agent.web.server import get_backend
+
+    owner = uuid4()
+    document = uuid4()
+    store = AsyncMock(spec=SupabaseLibrary)
+    store.authenticate.return_value = owner
+    store.complete.return_value = {"id": str(document), "status": "queued"}
+    app.dependency_overrides[get_backend] = lambda: store
+    app.dependency_overrides[get_document_settings] = lambda: DocumentSettings(
+        _env_file=None,  # type: ignore[call-arg]
+        document_uploads_enabled=True,
+        openai_api_key=SecretStr("test-key"),
+    )
+    response = await client.post(f"/api/documents/{document}/complete")
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+    store.complete.assert_awaited_once_with(owner, document, uploads_enabled=True)
+    store.rpc.assert_not_awaited()
+
+
 def test_document_chunks_keep_pages_and_overlap() -> None:
     chunks = chunk_document(
         [DocumentPage(page=1, text="alpha " * 400), DocumentPage(page=2, text="beta")]

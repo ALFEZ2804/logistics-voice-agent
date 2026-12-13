@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from functools import partial
 from time import monotonic
 from typing import Literal
 from uuid import UUID
 
 import httpx
+import structlog
 from livekit import rtc
-from livekit.agents import AgentSession, JobContext, room_io
+from livekit.agents import AgentSession, JobContext, UserInputTranscribedEvent, llm, room_io
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .config import DocumentSettings
+from .document_intent import plan_document_turn
 from .document_voice_agent import CITATIONS_TOPIC, DocumentVoiceAgent
 from .library_store import SupabaseLibrary
 from .logging import get_logger
@@ -21,6 +24,12 @@ from .models import DocumentError, EvidenceChunk, Language
 from .observability import MetricsReporter
 from .rag.embeddings import OpenAIEmbeddings
 from .rag.hybrid import HybridRetriever
+
+
+class ActiveScope(BaseModel):
+    private: bool
+    remaining: float
+    titles: list[str]
 
 
 class Dispatch(BaseModel):
@@ -43,18 +52,36 @@ async def run_document_job(
         ctx.shutdown(reason="invalid document dispatch")
         return
 
+    name = config.livekit_agent_name
+    trace = (
+        config.document_demo_trace
+        and name.startswith("ops-dev-")
+        and ctx.job.agent_name == name
+        and ctx.room.name.startswith(f"web-docs-{name}-")
+    )
+    structlog.contextvars.bind_contextvars(call_id=str(dispatch.call_id))
+    log = get_logger("ops_agent.documents")
+    log.info(
+        "document_job_received",
+        worker=ctx.worker_id,
+        agent=ctx.job.agent_name,
+        room=ctx.room.name,
+        job=ctx.job.id,
+    )
     client = httpx.AsyncClient(timeout=httpx.Timeout(12, connect=3))
     store = SupabaseLibrary(config, client)
     started = monotonic()
     try:
         claim = await store.claim(ctx.room.name, dispatch.call_id)
         if claim is None:
+            log.warning("document_claim_missing")
             await client.aclose()
             ctx.shutdown(reason="document claim unavailable")
             return
         async with asyncio.timeout(25):
             await ctx.wait_for_participant(identity=claim.identity)
-    except (TimeoutError, DocumentError):
+    except (TimeoutError, DocumentError) as exc:
+        log.warning("document_session_unavailable", kind=type(exc).__name__)
         await client.aclose()
         ctx.shutdown(reason="document session unavailable")
         return
@@ -66,6 +93,9 @@ async def run_document_job(
         # El idioma forma parte del claim; por eso la sesión (y su voz TTS) se construye
         # después de reclamar la llamada y no en el entrypoint.
         session = session_factory(claim.language)
+        model = session.llm
+        if not isinstance(model, llm.LLM):
+            raise RuntimeError("La sesión documental requiere un LLM de texto.")
     except BaseException:
         await client.aclose()
         raise
@@ -87,6 +117,22 @@ async def run_document_job(
             ctx.room.name, dispatch.call_id, document_id, query, page
         )
 
+    async def selected(positions: list[int], query: str, page: int | None) -> list[EvidenceChunk]:
+        rows = await store.rpc(
+            "selected_matches",
+            p_id=str(dispatch.call_id),
+            p_room=ctx.room.name,
+            p_positions=positions,
+            p_query=query,
+            p_page=page,
+        )
+        if not isinstance(rows, list):
+            raise DocumentError("provider_unavailable", "Invalid retrieval result", 503)
+        try:
+            return [EvidenceChunk.model_validate(row) for row in rows]
+        except ValidationError as exc:
+            raise DocumentError("provider_unavailable", "Invalid evidence", 503) from exc
+
     async def citations(payload: str) -> None:
         await ctx.room.local_participant.send_text(
             payload, destination_identities=[claim.identity], topic=CITATIONS_TOPIC
@@ -96,19 +142,63 @@ async def run_document_job(
         await client.aclose()
 
     ctx.add_shutdown_callback(close_client)
-    reporter = MetricsReporter(include_content=False)
+    reporter = MetricsReporter(include_content=trace)
     reporter.attach(session)
     ctx.add_shutdown_callback(reporter.log_summary)
-    agent = DocumentVoiceAgent(claim, retrieve, citations, overview, retrieve_document)
+
+    async def read_scope() -> ActiveScope | None:
+        async with asyncio.timeout(2):
+            result = await store.rpc(
+                "active_call_scope", p_id=str(dispatch.call_id), p_room=ctx.room.name
+            )
+        return ActiveScope.model_validate(result) if result is not None else None
+
+    def terminate() -> None:
+        agent.revoke()
+        session.shutdown(drain=False)
+        ctx.shutdown(reason="document selection ended")
+
+    async def authorize() -> list[str] | None:
+        current = await read_scope()
+        if current is None:
+            terminate()
+            return None
+        return current.titles
+
+    agent = DocumentVoiceAgent(
+        claim,
+        retrieve,
+        citations,
+        overview,
+        retrieve_document,
+        classify=partial(plan_document_turn, model),
+        authorize=authorize,
+        transcript=True,
+        select_sources=selected,
+        trace=trace,
+    )
     session.on("conversation_item_added", agent.on_conversation_item)
-    log = get_logger("ops_agent.documents")
+
+    def observe_stt(event: UserInputTranscribedEvent) -> None:
+        if event.is_final:
+            log.info("document_stt_final", transcript=event.transcript)
+
+    if trace:
+        session.on("user_input_transcribed", observe_stt)
 
     def observe_turn(event: object) -> None:
         item = getattr(event, "item", None)
         if getattr(item, "role", None) == "user":
             log.info(
                 "document_user_turn_received",
+                message_id=getattr(item, "id", None),
                 has_text=bool(getattr(item, "text_content", None)),
+            )
+        elif getattr(item, "role", None) == "assistant":
+            log.info(
+                "document_speech_finished",
+                interrupted=getattr(item, "interrupted", None),
+                response=getattr(item, "text_content", None) if trace else None,
             )
 
     session.on("conversation_item_added", observe_turn)
@@ -150,16 +240,22 @@ async def run_document_job(
     session.on("error", on_session_error)
 
     async def deadline() -> None:
-        await asyncio.sleep(max(0, 240 - (monotonic() - started)))
-        session.shutdown(drain=False)
-        ctx.shutdown(reason="document call timeout")
+        limit = started + 240
+        while monotonic() < limit:
+            before = monotonic()
+            try:
+                current = await read_scope()
+            except (DocumentError, TimeoutError, ValueError):
+                log.warning("document_scope_unavailable")
+                session.interrupt(force=True)
+                await asyncio.sleep(min(1, max(0, limit - monotonic())))
+                continue
+            if current is None:
+                break
+            limit = min(limit, before + current.remaining)
+            await asyncio.sleep(max(0, min(2 if current.private else 240, limit - monotonic())))
+        terminate()
 
-    timer = asyncio.create_task(deadline())
-
-    async def stop_timer(_reason: str = "") -> None:
-        timer.cancel()
-
-    ctx.add_shutdown_callback(stop_timer)
     await session.start(
         agent,
         room=ctx.room,
@@ -172,6 +268,14 @@ async def run_document_job(
             delete_room_on_close=True,
         ),
     )
+
+    timer = asyncio.create_task(deadline())
+
+    async def stop_timer(_reason: str = "") -> None:
+        timer.cancel()
+        await asyncio.gather(timer, return_exceptions=True)
+
+    ctx.add_shutdown_callback(stop_timer)
 
     # El navegador publica el micrófono justo después de conectar. Si el agente
     # saluda en ese mismo instante, el SFU confirma la suscripción de la pista de
@@ -188,4 +292,7 @@ async def run_document_job(
             break
         await asyncio.sleep(0.05)
 
+    if timer.done():
+        return
+    log.info("document_session_ready", language=claim.language, mode=claim.mode)
     await session.say(agent.greeting, add_to_chat_ctx=False)
