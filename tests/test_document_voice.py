@@ -736,7 +736,7 @@ async def test_bad_intent_never_produces_an_ungrounded_reply() -> None:
 
 
 @pytest.mark.asyncio
-async def test_interrupted_streamed_ask_publishes_without_advancing_context() -> None:
+async def test_interrupted_streamed_ask_remembers_only_started_sentences() -> None:
     evidence = _chunk()
     unheard = evidence.model_copy(update={"document_id": uuid4(), "page": 2})
     payloads: list[str] = []
@@ -769,6 +769,348 @@ async def test_interrupted_streamed_ask_publishes_without_advancing_context() ->
 
     await asyncio.sleep(0)
     assert len(payloads) == 1 and str(evidence.document_id) in payloads[0]
-    # Lo interrumpido publica la cita pero no se convierte en contexto reutilizable.
     assert str(unheard.document_id) not in payloads[0]
-    assert agent._last_answer == "" and agent._last_evidence == []
+    assert agent._last_answer == "Tienes diez días." and agent._last_evidence == [evidence]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["La cuota", "La cuota aumenta.", "La cuota aumenta. Baja"])
+async def test_repeat_after_interruption_supersedes_overview(
+    monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    first = _chunk().model_copy(update={"text": "La cuota aumenta."})
+    second = first.model_copy(update={"id": "E2", "page": 2, "text": "Baja la demanda."})
+    seen: list[TurnContext] = []
+    searches: list[str] = []
+
+    async def classify(turn: TurnContext) -> TurnIntent:
+        seen.append(turn)
+        return "document" if len(seen) == 1 else "repeat"
+
+    async def retrieve(query: str) -> list[EvidenceChunk]:
+        searches.append(query)
+        return [first, second]
+
+    async def send(payload: str) -> None:
+        pass
+
+    async def generate(*args: object, **kwargs: object) -> AsyncIterator[str]:
+        yield '{"answer":"La cuota aumenta.","citation_ids":["E1"]}\n'
+        yield '{"answer":"Baja la demanda.","citation_ids":["E2"]}\n'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve, send, classify=classify,
+    )
+    ctx = llm.ChatContext()
+    overview = "Los documentos tratan sobre economía."
+    agent._pending = PendingTurn("Resumen", overview, [_chunk()], "overview", "", overview)
+    agent.on_conversation_item(
+        ConversationItemAddedEvent(item=ctx.add_message(role="assistant", content=overview))
+    )
+    question = "¿Qué ocurre al subir los tipos?"
+    ctx.add_message(role="user", content=question)
+    stream = agent.llm_node(ctx, [], ModelSettings())
+    assert await anext(stream) == "La cuota aumenta. "
+    if cut != "La cuota":
+        assert [x async for x in stream] == ["Baja la demanda. "]
+    else:
+        await stream.aclose()
+    item = ctx.add_message(role="assistant", content=cut, interrupted=True)
+    agent.on_conversation_item(ConversationItemAddedEvent(item=item))
+    ctx.add_message(role="user", content="Repite lo que acabas de decir")
+    answer = [x async for x in agent.llm_node(ctx, [], ModelSettings())]
+    assert answer == ["La cuota aumenta." + (" Baja la demanda." if "Baja" in cut else "")]
+    assert searches == [question]
+    assert seen[-1].previous_question == question
+    assert seen[-1].previous_reply == cut
+    assert agent._last_evidence == ([first, second] if "Baja" in cut else [first])
+
+    # Una segunda interrupción tampoco debe rescatar el resumen ni adelantar frases.
+    replay = ctx.add_message(role="assistant", content="La cuota", interrupted=True)
+    agent.on_conversation_item(ConversationItemAddedEvent(item=replay))
+    ctx.add_message(role="user", content="Otra vez")
+    assert [x async for x in agent.llm_node(ctx, [], ModelSettings())] == ["La cuota aumenta."]
+    assert agent._last_evidence == [first]
+    agent.revoke()
+    assert not agent._last_sentences and not agent._last_evidence
+    assert [x async for x in agent.llm_node(ctx, [], ModelSettings())] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["simplify", "followup", "continue"])
+async def test_context_after_cut_preserves_chunks_and_heard_history(
+    monkeypatch: pytest.MonkeyPatch, intent: TurnIntent
+) -> None:
+    import asyncio
+    import json
+
+    first = _chunk()
+    second = first.model_copy(update={"id": "E2", "text": "Adjunta el justificante."})
+    payloads: list[str] = []
+    queries: list[str] = []
+    question = "¿Cómo se pide el reembolso?"
+    heard = "Tienes diez días. Adjunta"
+
+    async def retrieve(query: str) -> list[EvidenceChunk]:
+        queries.append(query)
+        return [first, second]
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    async def generate(
+        _agent: Agent, context: llm.ChatContext, _tools: list[llm.Tool], _settings: ModelSettings
+    ) -> AsyncIterator[str]:
+        assert any(
+            isinstance(i, llm.ChatMessage) and i.text_content == heard for i in context.items
+        )
+        last = context.items[-1]
+        assert isinstance(last, llm.ChatMessage)
+        assert "diez días" in (last.text_content or "")
+        assert "justificante" in (last.text_content or "")
+        yield '{"answer":"Tienes diez días.","citation_ids":["E1"]}\n'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve, send, classify=intents(intent),
+    )
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content=question)
+    text = "Tienes diez días. Adjunta el justificante."
+    agent._pending = PendingTurn(
+        question, text, [first, second], "ask", "", text,
+        sentences=(("Tienes diez días.", [first]), ("Adjunta el justificante.", [second])),
+    )
+    item = ctx.add_message(role="assistant", content=heard, interrupted=True)
+    agent.on_conversation_item(ConversationItemAddedEvent(item=item))
+    await asyncio.sleep(0)
+    assert len(json.loads(payloads[0])["citations"]) == 1
+    assert agent._last_evidence == [first, second]
+    ctx.add_message(role="user", content="¿Y el plazo?")
+    assert [x async for x in agent.llm_node(ctx, [], ModelSettings())] == ["Tienes diez días. "]
+    assert queries == ([] if intent == "simplify" else [question + " ¿Y el plazo?"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["Tienes diez días. No encuentro", "Texto ajeno", ""])
+async def test_cut_during_notice_never_replays_notice_or_stale_answer(
+    monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    import asyncio
+    import json
+
+    evidence = _chunk()
+    payloads: list[str] = []
+
+    async def retrieve(query: str) -> list[EvidenceChunk]:
+        return [evidence]
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    async def generate(*args: object, **kwargs: object) -> AsyncIterator[str]:
+        yield '{"answer":"Tienes diez días.","citation_ids":["E1"]}\n'
+        yield '{"answer":"Sin evidencia.","citation_ids":[]}\n'
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve, send, classify=intents("document", "repeat"),
+    )
+    agent._last_answer, agent._last_evidence = "Resumen previo.", [_chunk()]
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="¿Plazo y coste?")
+    stream = agent.llm_node(ctx, [], ModelSettings())
+    assert await anext(stream) == "Tienes diez días. "
+    assert (await anext(stream)).startswith("No encuentro")
+    await stream.aclose()
+    item = ctx.add_message(role="assistant", content=cut, interrupted=True)
+    agent.on_conversation_item(ConversationItemAddedEvent(item=item))
+    await asyncio.sleep(0)
+    ctx.add_message(role="user", content="Repítelo")
+    answer = [x async for x in agent.llm_node(ctx, [], ModelSettings())]
+    if cut.startswith("Tienes"):
+        assert answer == ["Tienes diez días."]
+        assert len(json.loads(payloads[0])["citations"]) == 1
+    else:
+        assert answer[0].startswith("Aún no tengo")
+        assert not json.loads(payloads[0])["citations"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["overview", "compare"])
+async def test_cut_validated_block_restarts_current_block_on_repeat(step: str) -> None:
+    import asyncio
+    import json
+
+    payloads: list[str] = []
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    async def retrieve(query: str) -> list[EvidenceChunk]:
+        raise AssertionError("Repetir no requiere otra búsqueda")
+
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve, send, classify=intents("repeat"),
+    )
+    agent._last_answer, agent._last_evidence = "Otra respuesta.", [_chunk()]
+    block = "Ambos documentos describen el procedimiento de reembolso."
+    agent._pending = PendingTurn("Los dos", block, [_chunk()], step, "", block)
+    ctx = llm.ChatContext()
+    cut = ctx.add_message(role="assistant", content="Ambos documentos", interrupted=True)
+    agent.on_conversation_item(ConversationItemAddedEvent(item=cut))
+    ctx.add_message(role="user", content="¿Puedes repetirlo?")
+    assert [x async for x in agent.llm_node(ctx, [], ModelSettings())] == [block]
+    agent.on_conversation_item(
+        ConversationItemAddedEvent(item=ctx.add_message(role="assistant", content=block))
+    )
+    await asyncio.sleep(0)
+    assert [len(json.loads(p)["citations"]) for p in payloads] == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_transcript_synchronizer_truncates_interrupted_speech_without_room_text() -> None:
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from typing import cast
+
+    from livekit import rtc
+    from livekit.agents import AgentSession
+    from livekit.agents.voice import io
+
+    from ops_agent.document_job import _attach_transcript_synchronizer
+
+    class _FakeAudioOutput(io.AudioOutput):
+        def __init__(self) -> None:
+            super().__init__(
+                label="fake-audio",
+                next_in_chain=None,
+                capabilities=io.AudioOutputCapabilities(pause=False),
+            )
+
+        async def capture_frame(self, frame: rtc.AudioFrame) -> None:
+            await super().capture_frame(frame)
+
+        def flush(self) -> None:
+            super().flush()
+
+        def clear_buffer(self) -> None:
+            pass
+
+    output = io.AgentOutput(
+        video_changed=lambda: None,
+        audio_changed=lambda: None,
+        transcription_changed=lambda: None,
+    )
+    fake_session = cast(AgentSession[None], SimpleNamespace(output=output))
+    assert _attach_transcript_synchronizer(fake_session) is None
+
+    raw_audio: io.AudioOutput = _FakeAudioOutput()
+    output.audio = raw_audio
+    synchronizer = _attach_transcript_synchronizer(fake_session)
+    assert synchronizer is not None
+    assert output.audio is synchronizer.audio_output
+    assert output.transcription is synchronizer.text_output
+    assert synchronizer.text_output.next_in_chain is None
+    assert _attach_transcript_synchronizer(fake_session) is None
+
+    sentence1 = "El BCE subió los tipos de interés en 2022."
+    sentence2 = "El objetivo principal era contener la inflación en la eurozona."
+    frame = rtc.AudioFrame.create(sample_rate=24000, num_channels=1, samples_per_channel=24000)
+    try:
+        assert output.audio is not None and output.transcription is not None
+        await output.transcription.capture_text(sentence1 + " ")
+        await output.transcription.capture_text(sentence2 + " ")
+        output.transcription.flush()
+        for _ in range(6):
+            await output.audio.capture_frame(frame)
+        output.audio.flush()
+
+        raw_audio.on_playback_started(created_at=time.time())
+        await asyncio.sleep(0.35)
+        raw_audio.on_playback_finished(playback_position=0.35, interrupted=True)
+        playback = await output.audio.wait_for_playout()
+    finally:
+        await synchronizer.aclose()
+
+    heard = (playback.synchronized_transcript or "").strip()
+    assert heard and sentence1.startswith(heard)
+    assert "inflación" not in heard
+
+    first = _chunk().model_copy(update={"text": sentence1})
+    second = first.model_copy(update={"id": "E2", "page": 2, "text": sentence2})
+
+    async def retrieve(_query: str) -> list[EvidenceChunk]:
+        raise AssertionError("Repetir no requiere otra búsqueda")
+
+    async def send(_payload: str) -> None:
+        pass
+
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        classify=intents("repeat"),
+    )
+    agent._last_answer, agent._last_evidence = "Resumen previo de política económica.", [_chunk()]
+    full_text = f"{sentence1} {sentence2}"
+    agent._pending = PendingTurn(
+        "¿Qué hizo el BCE con los tipos?",
+        full_text,
+        [first, second],
+        "ask",
+        "",
+        full_text,
+        sentences=((sentence1, [first]), (sentence2, [second])),
+    )
+    ctx = llm.ChatContext()
+    item = ctx.add_message(role="assistant", content=heard, interrupted=True)
+    agent.on_conversation_item(ConversationItemAddedEvent(item=item))
+    ctx.add_message(role="user", content="Repite lo que acabas de decir")
+    replayed = [chunk async for chunk in agent.llm_node(ctx, [], ModelSettings())]
+    assert replayed == [sentence1]
+    assert agent._last_evidence == [first]
+
+
+@pytest.mark.asyncio
+async def test_early_interruption_without_conversation_item_never_replays_stale_overview() -> None:
+    first = _chunk().model_copy(update={"text": "El BCE subió los tipos."})
+
+    async def retrieve(_query: str) -> list[EvidenceChunk]:
+        raise AssertionError("Repetir sin respuesta previa no debe buscar")
+
+    async def send(_payload: str) -> None:
+        pass
+
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        classify=intents("repeat"),
+    )
+    overview = "Resumen previo de política económica."
+    agent._last_answer, agent._last_evidence = overview, [_chunk()]
+    # Simula un turno 2 citado que se interrumpió antes de que el SDK emitiera
+    # conversation_item_added (forwarded_text vacío): _pending quedó sin consumir.
+    agent._pending = PendingTurn(
+        "¿Qué hizo el BCE con los tipos?",
+        "El BCE subió los tipos.",
+        [first],
+        "ask",
+        "",
+        "El BCE subió los tipos.",
+        sentences=(("El BCE subió los tipos.", [first]),),
+    )
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="Repite lo que acabas de decir")
+    replayed = [chunk async for chunk in agent.llm_node(ctx, [], ModelSettings())]
+    assert replayed and replayed[0].startswith("Aún no tengo")
+    assert agent._last_answer == ""
+    assert agent._last_evidence == []
+    assert agent._last_question == "¿Qué hizo el BCE con los tipos?"

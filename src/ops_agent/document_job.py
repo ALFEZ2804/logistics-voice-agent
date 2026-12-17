@@ -13,6 +13,7 @@ import httpx
 import structlog
 from livekit import rtc
 from livekit.agents import AgentSession, JobContext, UserInputTranscribedEvent, llm, room_io
+from livekit.agents.voice.transcription import TranscriptSynchronizer
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .config import DocumentSettings
@@ -37,6 +38,22 @@ class Dispatch(BaseModel):
     v: Literal[2]
     kind: Literal["documents"]
     call_id: UUID
+
+
+def _attach_transcript_synchronizer(
+    session: AgentSession[None],
+) -> TranscriptSynchronizer | None:
+    """Sincroniza audio y texto al interrumpir sin emitir transcripciones por lk.transcription."""
+    audio_output = session.output.audio
+    if audio_output is None or session.output.transcription is not None:
+        return None
+    synchronizer = TranscriptSynchronizer(
+        next_in_chain_audio=audio_output,
+        next_in_chain_text=None,
+    )
+    session.output.audio = synchronizer.audio_output
+    session.output.transcription = synchronizer.text_output
+    return synchronizer
 
 
 async def run_document_job(
@@ -268,6 +285,14 @@ async def run_document_job(
             delete_room_on_close=True,
         ),
     )
+
+    synchronizer = _attach_transcript_synchronizer(session)
+    if synchronizer is not None:
+
+        async def close_synchronizer(_reason: str = "") -> None:
+            await synchronizer.aclose()
+
+        ctx.add_shutdown_callback(close_synchronizer)
 
     timer = asyncio.create_task(deadline())
 

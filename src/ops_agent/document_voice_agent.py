@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from decimal import Decimal
@@ -264,6 +264,22 @@ class PendingTurn:
     query: str = ""
     sentences: tuple[tuple[str, list[EvidenceChunk]], ...] = ()
 
+    def started_sentences(
+        self, heard: str
+    ) -> tuple[tuple[str, list[EvidenceChunk]], ...]:
+        """Recupera hasta la unidad validada en la que se interrumpió la voz."""
+        if not heard or not _normalized_text(self.text).startswith(heard):
+            return ()
+        if not self.sentences:
+            # Resúmenes y comparaciones se validan y citan como un único bloque.
+            return ((self.bare_answer, self.citations),)
+        for index, (sentence, _) in enumerate(self.sentences):
+            text = _normalized_text(sentence)
+            if text.startswith(heard):
+                return self.sentences[: index + 1]
+            heard = heard[len(text) :].lstrip()
+        return self.sentences
+
 
 class DocumentVoiceAgent(Agent):
     def __init__(
@@ -303,6 +319,8 @@ class DocumentVoiceAgent(Agent):
         self._last_question = ""
         self._last_answer = ""
         self._last_evidence: list[EvidenceChunk] = []
+        self._last_sentences: tuple[tuple[str, list[EvidenceChunk]], ...] = ()
+        self._interrupted_id: str | None = None
         self._topic = ""
         self._exam_question = ""
         self._exam_citations: list[EvidenceChunk] = []
@@ -374,6 +392,8 @@ class DocumentVoiceAgent(Agent):
         self._pending = None
         self._last_answer = self._last_question = self._topic = self._exam_question = ""
         self._last_evidence = []
+        self._last_sentences = ()
+        self._interrupted_id = None
         self._exam_citations = []
         for task in self._tasks:
             task.cancel()
@@ -405,8 +425,16 @@ class DocumentVoiceAgent(Agent):
 
     async def llm_node(
         self, chat_ctx: llm.ChatContext, tools: list[llm.Tool], model_settings: ModelSettings
-    ) -> AsyncIterator[str]:
-        self._pending = None
+    ) -> AsyncGenerator[str, None]:
+        unconsumed, self._pending = self._pending, None
+        if unconsumed is not None and self.claim.mode == StudyMode.ASK and unconsumed.citations:
+            # El turno anterior se interrumpió antes de emitir conversation_item_added;
+            # evitar que una repetición o seguimiento rescate una respuesta más antigua.
+            self._last_sentences = ()
+            self._last_answer = ""
+            self._last_evidence = []
+            self._interrupted_id = None
+            self._last_question = unconsumed.query or unconsumed.question
         if self._revoked:
             return
         titles: list[str] = []
@@ -549,6 +577,7 @@ class DocumentVoiceAgent(Agent):
                     "",
                     self._last_answer,
                     self._last_question,
+                    self._last_sentences,
                 )
                 yield self._last_answer
                 return
@@ -631,7 +660,7 @@ class DocumentVoiceAgent(Agent):
         evidence: list[EvidenceChunk] = []
         streamed_sentences: list[str] = []
         sentence_sources: list[tuple[str, list[EvidenceChunk]]] = []
-        cited: dict[tuple[UUID, int], EvidenceChunk] = {}
+        cited: dict[str, EvidenceChunk] = {}
         generation_ms: float | None = None
         rejected_sentences: list[str] = []
         is_summary = step in ("overview", "recent", "topics")
@@ -742,7 +771,19 @@ class DocumentVoiceAgent(Agent):
                                     streamed_sentences.append(sentence)
                                     sentence_sources.append((sentence, sources))
                                     for source in sources:
-                                        cited[(source.document_id, source.page)] = source
+                                        cited[source.id] = source
+                                    # El consumidor puede cerrar el generador en el propio yield.
+                                    spoken = " ".join(streamed_sentences)
+                                    self._pending = PendingTurn(
+                                        question,
+                                        spoken,
+                                        list(cited.values()),
+                                        step,
+                                        topic,
+                                        spoken,
+                                        query,
+                                        tuple(sentence_sources),
+                                    )
                                     yield sentence + " "
                             if not streamed_sentences:
                                 reason = next(
@@ -782,21 +823,6 @@ class DocumentVoiceAgent(Agent):
                     )
                     outcome = "rejected_reply"
             except asyncio.CancelledError:
-                if not self._revoked and step == "ask" and streamed_sentences and cited:
-                    # Barge-in tras locutar frases ya validadas: se conserva el turno
-                    # pendiente para publicar sus citas al llegar el item interrumpido
-                    # (sin avanzar estado de estudio; ver on_conversation_item).
-                    spoken = " ".join(streamed_sentences)
-                    self._pending = PendingTurn(
-                        question,
-                        spoken,
-                        list(cited.values()),
-                        step,
-                        topic,
-                        spoken,
-                        query,
-                        sentences=tuple(sentence_sources),
-                    )
                 _log.info(
                     "document_turn_cancelled",
                     route=step,
@@ -852,6 +878,7 @@ class DocumentVoiceAgent(Agent):
                 "I can't find that in the selected documents. What detail should I look for?",
             )
         bare_answer = " ".join(streamed_sentences) if streamed_sentences else answer
+        ending = ""
         if step == "ask" and streamed_sentences and outcome != "answered":
             if outcome != "partial" or "truncated_tail" in rejected_sentences:
                 ending = self._localized(
@@ -868,7 +895,6 @@ class DocumentVoiceAgent(Agent):
                     "No he podido verificar el resto de la respuesta.",
                     "I couldn't verify the rest of the answer.",
                 )
-            yield ending
             streamed_sentences.append(ending)
             answer, citations, outcome = (
                 " ".join(streamed_sentences),
@@ -897,12 +923,10 @@ class DocumentVoiceAgent(Agent):
         self._pending = PendingTurn(
             question, answer, citations, step, topic, bare_answer, query, tuple(sentence_sources)
         )
-        try:
-            if not (step == "ask" and outcome in ("answered", "partial")):
-                yield answer
-        except asyncio.CancelledError:
-            self._pending = None
-            raise
+        if ending:
+            yield ending
+        elif not streamed_sentences:
+            yield answer
 
     def _inventory(self, entries: list[EvidenceChunk]) -> str:
         count = len(entries)
@@ -932,7 +956,7 @@ class DocumentVoiceAgent(Agent):
             for item in chat_ctx.items
             if isinstance(item, llm.ChatMessage)
             and item.id != last_user.id
-            and not item.interrupted
+            and (not item.interrupted or item.id == self._interrupted_id)
         ]
         instructions = [item for item in messages if item.role in ("system", "developer")]
         history = [item for item in messages if item.role in ("user", "assistant")][-8:]
@@ -1002,7 +1026,7 @@ class DocumentVoiceAgent(Agent):
             for item in chat_ctx.items
             if isinstance(item, llm.ChatMessage)
             and item.id != last_user.id
-            and not item.interrupted
+            and (not item.interrupted or item.id == self._interrupted_id)
         ]
         model_context = llm.ChatContext(
             items=[
@@ -1142,30 +1166,31 @@ class DocumentVoiceAgent(Agent):
         heard = _normalized_text(item.text_content or "")
         expected = _normalized_text(pending.text)
         complete = not item.interrupted and heard == expected
-        interrupted_ask = (
-            item.interrupted
-            and pending.step == "ask"
-            and bool(pending.citations)
-            and bool(heard)
-            and (expected.startswith(heard) or heard.startswith(expected))
-        )
-        if not complete and not interrupted_ask:
+        if item.interrupted and self.claim.mode == StudyMode.ASK and pending.citations:
+            started = pending.started_sentences(heard)
+            # La memoria permite repetir una frase validada entera. La transcripción
+            # solo cita frases terminadas en el audio original.
+            self._last_sentences = started
+            self._last_answer = " ".join(text for text, _ in started)
+            self._last_question = pending.query or pending.question
+            self._interrupted_id = item.id if started else None
+            sources = {
+                (ref.document_id, ref.page, ref.id): ref for _, refs in started for ref in refs
+            }
+            self._last_evidence = list(sources.values())
+            completed = started
+            if not heard.startswith(_normalized_text(self._last_answer)):
+                completed = started[:-1]
+            self._publish_item(item, [ref for _, refs in completed for ref in refs])
+            return
+        if not complete:
             if self._transcript:
                 self._publish_item(item, [])
             return
         citations = pending.citations
-        if interrupted_ask:
-            heard_sources: dict[tuple[UUID, int], EvidenceChunk] = {}
-            for sentence, sources in pending.sentences:
-                normalized = _normalized_text(sentence)
-                if heard == normalized or heard.startswith(normalized + " "):
-                    heard = heard[len(normalized) :].lstrip()
-                    for source in sources:
-                        heard_sources[(source.document_id, source.page)] = source
-                else:
-                    break
-            citations = list(heard_sources.values())
-        if complete and pending.citations:
+        if pending.citations:
+            self._last_sentences = pending.sentences
+            self._interrupted_id = None
             self._last_question = pending.query or pending.question
             self._last_answer = pending.bare_answer
             self._last_evidence = pending.citations
@@ -1182,6 +1207,7 @@ class DocumentVoiceAgent(Agent):
 
     def _publish_item(self, item: llm.ChatMessage, citations: list[EvidenceChunk]) -> None:
         self._sequence += 1
+        pages = {(ref.document_id, ref.page): ref for ref in citations}
         payload = json.dumps(
             {
                 "v": 1,
@@ -1194,7 +1220,7 @@ class DocumentVoiceAgent(Agent):
                     chunk.model_dump(
                         mode="json", include={"title", "page", "document_id", "sample_key"}
                     )
-                    for chunk in citations
+                    for chunk in pages.values()
                 ],
             },
             ensure_ascii=False,
