@@ -101,6 +101,15 @@ def _build_deps(settings: Settings, chunks: list[Chunk]) -> AgentDeps:
     )
 
 
+# Perfil vocal estable para evitar saltos de timbre/prosodia entre frases en streaming.
+_VOICE_SETTINGS = elevenlabs.VoiceSettings(
+    stability=0.70,
+    similarity_boost=0.80,
+    style=0.0,
+    use_speaker_boost=True,
+)
+
+
 def _build_session[TUserdata](
     settings: Settings,
     userdata: TUserdata,
@@ -143,10 +152,13 @@ def _build_session[TUserdata](
             voice_id=voice.voice_id,
             model=voice.model,
             encoding="pcm_24000",
+            voice_settings=_VOICE_SETTINGS,
             language=voice.tts_language or NOT_GIVEN,
             api_key=settings.elevenlabs_api_key.get_secret_value(),
-            auto_mode=False,
-            chunk_length_schedule=[50, 120, 180, 240],
+            # auto_mode=True sintetiza por frase completa sin cortes arbitrarios por longitud
+            # de caracteres (chunk_length_schedule introducía silencios internos de 0.5-1.1 s
+            # cuando DocumentVoiceAgent emite frases validadas de forma escalonada).
+            auto_mode=True,
             apply_text_normalization="on" if normalize_es else "off",
             # Las citas se asocian al texto original, no a las cifras verbalizadas.
             preferred_alignment="original" if normalize_es else NOT_GIVEN,
@@ -155,7 +167,12 @@ def _build_session[TUserdata](
         turn_handling=TurnHandlingOptions(
             turn_detection="vad",
             endpointing={"min_delay": 0.3},
-            interruption={"mode": "vad", "min_words": 1},
+            interruption={
+                "mode": "vad",
+                "min_duration": 0.65,
+                "min_words": 1,
+                "false_interruption_timeout": 1.0,
+            },
             preemptive_generation={"enabled": not document},
         ),
     )

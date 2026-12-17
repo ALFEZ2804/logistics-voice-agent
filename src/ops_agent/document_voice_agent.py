@@ -185,6 +185,70 @@ def _stream_sentence(
     return answer, list(citations.values())
 
 
+def _parse_summary_objects(
+    raw: str, evidence: list[EvidenceChunk], *, quantities: bool
+) -> tuple[str, list[EvidenceChunk]]:
+    """Acepta un único objeto JSON o varias líneas JSON (una por documento/frase)."""
+    try:
+        return _stream_sentence(raw, evidence, quantities=quantities)
+    except _AnswerError as first_err:
+        if str(first_err) not in {"json", "truncated_json"}:
+            raise
+    lines = [
+        line.strip()
+        for line in raw.splitlines()
+        if line.strip() and line.strip().lower() not in {"```", "```json"}
+    ]
+    if len(lines) < 2:
+        raise _AnswerError("json")
+    answers: list[str] = []
+    by_page: dict[tuple[UUID, int], EvidenceChunk] = {}
+    for line in lines:
+        part_answer, part_cits = _stream_sentence(line, evidence, quantities=quantities)
+        answers.append(part_answer)
+        for ref in part_cits:
+            by_page.setdefault((ref.document_id, ref.page), ref)
+    merged = " ".join(answers)
+    if len(merged) > 1400 or _INVALID_SPEECH.search(merged):
+        raise _AnswerError("speech")
+    return merged, list(by_page.values())
+
+
+def _summary_answer(
+    raw: str, evidence: list[EvidenceChunk]
+) -> tuple[str, list[EvidenceChunk]]:
+    """Valida un resumen de conjunto; completa citas de cifras reales en evidence."""
+    try:
+        return _parse_summary_objects(raw, evidence, quantities=True)
+    except _AnswerError as exc:
+        if str(exc) != "quantity":
+            raise
+    answer, citations = _parse_summary_objects(raw, evidence, quantities=False)
+    needed = _quantities(answer)
+    supported = set().union(*(_quantities(item.text) for item in citations))
+    supported |= {(value, unit, "") for value, unit, _ in supported}
+    missing = needed - supported
+    by_page = {(item.document_id, item.page): item for item in citations}
+    evidence_units: set[str] = {unit for _, unit, _ in supported}
+    for chunk in evidence:
+        chunk_qty = _quantities(chunk.text)
+        chunk_qty |= {(value, unit, "") for value, unit, _ in chunk_qty}
+        evidence_units.update(unit for _, unit, _ in chunk_qty)
+        if missing & chunk_qty:
+            by_page.setdefault((chunk.document_id, chunk.page), chunk)
+            missing -= chunk_qty
+    # En resúmenes generales, "un/una + unidad" (artículo indeterminado en español, p. ej.
+    # "un intento" o "una foto") no es una cifra inventada si esa unidad ya figura en evidence.
+    missing = {
+        qty
+        for qty in missing
+        if not (qty[0] == 1 and qty[2] == "" and qty[1] in evidence_units)
+    }
+    if missing:
+        raise _AnswerError("quantity")
+    return answer, list(by_page.values())
+
+
 class Comparison(BaseModel):
     model_config = ConfigDict(extra="forbid")
     parts: list[ModelAnswer] = Field(min_length=2, max_length=20)
@@ -804,6 +868,23 @@ class DocumentVoiceAgent(Agent):
                     validated = (" ".join(streamed_sentences), list(cited.values()))
                 elif step == "compare":
                     validated = _comparison(raw, evidence)
+                elif is_summary:
+                    try:
+                        validated = _summary_answer(raw, evidence)
+                    except _AnswerError:
+                        # Un único reintento acotado pidiendo temas sin cifras en JSON compacto.
+                        async with asyncio.timeout(12):
+                            raw = await self._generate(
+                                chat_ctx,
+                                last_user,
+                                question,
+                                evidence,
+                                step,
+                                model_settings,
+                                strict_summary=True,
+                            )
+                        generation_ms = (perf_counter() - generation_started) * 1000
+                        validated = _summary_answer(raw, evidence)
                 else:
                     validated = _stream_sentence(raw, evidence)
                 covers_summary = not (is_summary or step == "compare") or (
@@ -950,6 +1031,8 @@ class DocumentVoiceAgent(Agent):
         evidence: list[EvidenceChunk],
         step: str,
         model_settings: ModelSettings,
+        *,
+        strict_summary: bool = False,
     ) -> str:
         messages = [
             item
@@ -979,10 +1062,20 @@ class DocumentVoiceAgent(Agent):
                     ],
                     "study_step": step,
                     "format": (
-                        'Un único JSON compacto {"answer":"síntesis oral","citation_ids":["E1"]}. '
-                        "Incluye cada documento en ese objeto. Sin Markdown ni saltos de línea."
-                        if step in ("overview", "topics", "recent")
-                        else "Usa el formato de study_step."
+                        'Un único JSON compacto {"answer":"resumen breve","citation_ids":["E1"]}. '
+                        "Describe solo los temas de cada documento sin mencionar cifras, plazos, "
+                        "horas ni cantidades. Cita al menos un extracto por documento. "
+                        "Sin Markdown ni saltos de línea."
+                        if strict_summary
+                        else (
+                            'Un único JSON compacto {"answer":"síntesis oral",'
+                            '"citation_ids":["E1"]}. '
+                            "Incluye cada documento en ese objeto y cita cada extracto cuyos "
+                            "datos menciones. Prioriza temas generales y evita cifras salvo que "
+                            "cites su extracto exacto. Sin Markdown ni saltos de línea."
+                            if step in ("overview", "topics", "recent")
+                            else "Usa el formato de study_step."
+                        )
                     ),
                     "pending_question": self._exam_question,
                 },
@@ -1168,18 +1261,20 @@ class DocumentVoiceAgent(Agent):
         complete = not item.interrupted and heard == expected
         if item.interrupted and self.claim.mode == StudyMode.ASK and pending.citations:
             started = pending.started_sentences(heard)
-            # La memoria permite repetir una frase validada entera. La transcripción
-            # solo cita frases terminadas en el audio original.
-            self._last_sentences = started
-            self._last_answer = " ".join(text for text, _ in started)
+            # La memoria conserva todas las frases validadas del turno para que "repetir"
+            # vuelva a dar la respuesta completa hasta el final (sin avisos de cierre).
+            # La transcripción del turno cortado solo cita las frases que terminaron de sonar.
+            remembered = (pending.sentences or started) if started else ()
+            self._last_sentences = remembered
+            self._last_answer = " ".join(text for text, _ in remembered)
             self._last_question = pending.query or pending.question
             self._interrupted_id = item.id if started else None
             sources = {
-                (ref.document_id, ref.page, ref.id): ref for _, refs in started for ref in refs
+                (ref.document_id, ref.page, ref.id): ref for _, refs in remembered for ref in refs
             }
             self._last_evidence = list(sources.values())
             completed = started
-            if not heard.startswith(_normalized_text(self._last_answer)):
+            if not heard.startswith(_normalized_text(" ".join(text for text, _ in started))):
                 completed = started[:-1]
             self._publish_item(item, [ref for _, refs in completed for ref in refs])
             return

@@ -247,3 +247,55 @@ def test_isolated_profile(monkeypatch: pytest.MonkeyPatch) -> None:
         DocumentSettings(_env_file=None)  # type: ignore[call-arg]
     monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:56321")
     assert DocumentSettings(_env_file=None).livekit_agent_name == "ops-dev-test"  # type: ignore[call-arg]
+
+
+async def test_build_session_uses_smooth_consistent_voice_options(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livekit.agents.types import NOT_GIVEN
+    from livekit.plugins import anthropic, elevenlabs
+
+    from ops_agent.agent import _build_session
+
+    # Evitar que AgentSession dispare llamadas de red de prewarm en un test offline.
+    monkeypatch.setattr(anthropic.LLM, "prewarm", lambda self, *, loop=None: None)
+    _set(monkeypatch, _BASE_ENV)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    es_session = _build_session(settings, None, document=True, language=Language.ES)
+    en_session = _build_session(settings, None, document=True, language=Language.EN)
+    try:
+        assert isinstance(es_session.tts, elevenlabs.TTS)
+        es_opts = es_session.tts._opts
+        assert es_opts.encoding == "pcm_24000"
+        assert es_opts.auto_mode is True
+        assert es_opts.chunk_length_schedule is NOT_GIVEN
+        assert isinstance(es_opts.voice_settings, elevenlabs.VoiceSettings)
+        assert es_opts.voice_settings.stability == 0.70
+        assert es_opts.voice_settings.similarity_boost == 0.80
+        assert es_opts.voice_settings.style == 0.0
+        assert es_opts.voice_settings.use_speaker_boost is True
+        assert es_opts.apply_text_normalization == "on"
+        assert es_opts.preferred_alignment == "original"
+        assert es_opts.enable_logging is False
+
+        interruption = es_session.options.interruption
+        assert interruption["mode"] == "vad"
+        assert interruption["min_words"] == 1
+        assert interruption["min_duration"] == 0.65
+        assert interruption["false_interruption_timeout"] == 1.0
+
+        assert isinstance(en_session.tts, elevenlabs.TTS)
+        en_opts = en_session.tts._opts
+        assert en_opts.encoding == "pcm_24000"
+        assert en_opts.auto_mode is True
+        assert en_opts.apply_text_normalization == "off"
+        assert en_opts.preferred_alignment is NOT_GIVEN
+    finally:
+        for sess in (es_session, en_session):
+            if isinstance(sess.llm, anthropic.LLM):
+                await sess.llm.aclose()
+            if isinstance(sess.tts, elevenlabs.TTS):
+                await sess.tts.aclose()
+            if sess.stt is not None:
+                await sess.stt.aclose()

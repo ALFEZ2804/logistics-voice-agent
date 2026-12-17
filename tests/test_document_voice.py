@@ -627,6 +627,229 @@ async def test_overview_falls_back_to_titles_when_generation_abstains(
 
 
 @pytest.mark.asyncio
+async def test_overview_backfills_missing_citation_for_supported_quantity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import json
+
+    devoluciones_id = uuid4()
+    gastos_id = uuid4()
+    chunks = [
+        EvidenceChunk(
+            id="E1",
+            document_id=devoluciones_id,
+            title="Devoluciones",
+            page=1,
+            text="Guía para gestionar devoluciones de pedidos y reembolsos.",
+        ),
+        EvidenceChunk(
+            id="E2",
+            document_id=devoluciones_id,
+            title="Devoluciones",
+            page=2,
+            text="El desistimiento se solicita dentro de 15 días naturales desde la entrega.",
+        ),
+        EvidenceChunk(
+            id="E3",
+            document_id=gastos_id,
+            title="Gastos",
+            page=1,
+            text="Política para justificar los gastos de viaje.",
+        ),
+    ]
+    payloads: list[str] = []
+
+    async def retrieve(question: str) -> list[EvidenceChunk]:
+        raise AssertionError("La pregunta de conjunto no debe usar la búsqueda normal.")
+
+    async def overview() -> list[EvidenceChunk]:
+        return chunks
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        # El modelo cita solo página 1 de cada documento, pero menciona 15 días de la página 2.
+        yield (
+            '{"answer":"Devoluciones cubre reembolsos en 15 días naturales '
+            'y Gastos explica los viajes.","citation_ids":["E1","E3"]}'
+        )
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        overview,
+        classify=intents("topics"),
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="¿De qué va la documentación?")
+    output = [text async for text in agent.llm_node(context, [], ModelSettings())]
+    assert output == [
+        "Devoluciones cubre reembolsos en 15 días naturales y Gastos explica los viajes."
+    ]
+    agent.on_conversation_item(
+        ConversationItemAddedEvent(item=llm.ChatMessage(role="assistant", content=[*output]))
+    )
+    await asyncio.sleep(0)
+    assert len(payloads) == 1
+    cited_pages = {(item["title"], item["page"]) for item in json.loads(payloads[0])["citations"]}
+    assert cited_pages == {("Devoluciones", 1), ("Devoluciones", 2), ("Gastos", 1)}
+
+
+@pytest.mark.asyncio
+async def test_overview_still_rejects_unsupported_quantity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def retrieve(question: str) -> list[EvidenceChunk]:
+        raise AssertionError("La pregunta de conjunto no debe usar la búsqueda normal.")
+
+    async def overview() -> list[EvidenceChunk]:
+        return _overview_chunks()
+
+    async def send(payload: str) -> None:
+        return None
+
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        yield (
+            '{"answer":"Devoluciones da 90 días y Gastos cubre viajes.",'
+            '"citation_ids":["E1","E2"]}'
+        )
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        overview,
+        classify=intents("topics"),
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="¿De qué va la documentación?")
+    output = [text async for text in agent.llm_node(context, [], ModelSettings())]
+    assert len(output) == 1
+    assert "No he podido verificar el resumen" in output[0]
+
+
+@pytest.mark.asyncio
+async def test_overview_accepts_multiline_json_and_indefinite_article(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = [
+        EvidenceChunk(
+            id="E1",
+            document_id=uuid4(),
+            title="Devoluciones",
+            page=1,
+            text="Guía para gestionar devoluciones de pedidos.",
+        ),
+        EvidenceChunk(
+            id="E2",
+            document_id=uuid4(),
+            title="Entregas",
+            page=2,
+            text="Se realizan hasta dos intentos de entrega.",
+        ),
+    ]
+
+    async def retrieve(question: str) -> list[EvidenceChunk]:
+        raise AssertionError("No debe usar retrieve.")
+
+    async def overview() -> list[EvidenceChunk]:
+        return chunks
+
+    async def send(payload: str) -> None:
+        return None
+
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        yield (
+            '{"answer":"Devoluciones explica cómo devolver pedidos.","citation_ids":["E1"]}\n'
+            '{"answer":"Entregas detalla qué pasa si falla un intento.","citation_ids":["E2"]}'
+        )
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        overview,
+        classify=intents("overview"),
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="Hazme un resumen de los documentos")
+    output = [text async for text in agent.llm_node(context, [], ModelSettings())]
+    assert output == [
+        "Devoluciones explica cómo devolver pedidos. Entregas detalla qué pasa si falla un intento."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_overview_retries_once_on_validation_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    async def retrieve(question: str) -> list[EvidenceChunk]:
+        raise AssertionError("No debe usar retrieve.")
+
+    async def overview() -> list[EvidenceChunk]:
+        return _overview_chunks()
+
+    async def send(payload: str) -> None:
+        return None
+
+    async def generate(
+        agent: Agent,
+        context: llm.ChatContext,
+        tools: list[llm.Tool],
+        settings: ModelSettings,
+    ) -> AsyncIterator[str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            yield (
+                '{"answer":"Devoluciones da 90 días y Gastos cubre viajes.",'
+                '"citation_ids":["E1","E2"]}'
+            )
+        else:
+            yield (
+                '{"answer":"Uno trata de devoluciones y otro de gastos.",'
+                '"citation_ids":["E1","E2"]}'
+            )
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        overview,
+        classify=intents("topics"),
+    )
+    context = llm.ChatContext()
+    context.add_message(role="user", content="¿De qué va la documentación?")
+    output = [text async for text in agent.llm_node(context, [], ModelSettings())]
+    assert calls == 2
+    assert output == ["Uno trata de devoluciones y otro de gastos."]
+
+
+@pytest.mark.asyncio
 async def test_llm_node_joins_trailing_consecutive_user_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -736,7 +959,7 @@ async def test_bad_intent_never_produces_an_ungrounded_reply() -> None:
 
 
 @pytest.mark.asyncio
-async def test_interrupted_streamed_ask_remembers_only_started_sentences() -> None:
+async def test_interrupted_streamed_ask_cites_completed_and_remembers_full_turn() -> None:
     evidence = _chunk()
     unheard = evidence.model_copy(update={"document_id": uuid4(), "page": 2})
     payloads: list[str] = []
@@ -770,7 +993,8 @@ async def test_interrupted_streamed_ask_remembers_only_started_sentences() -> No
     await asyncio.sleep(0)
     assert len(payloads) == 1 and str(evidence.document_id) in payloads[0]
     assert str(unheard.document_id) not in payloads[0]
-    assert agent._last_answer == "Tienes diez días." and agent._last_evidence == [evidence]
+    assert agent._last_answer == "Tienes diez días. Guarda el recibo."
+    assert agent._last_evidence == [evidence, unheard]
 
 
 @pytest.mark.asyncio
@@ -821,18 +1045,22 @@ async def test_repeat_after_interruption_supersedes_overview(
     agent.on_conversation_item(ConversationItemAddedEvent(item=item))
     ctx.add_message(role="user", content="Repite lo que acabas de decir")
     answer = [x async for x in agent.llm_node(ctx, [], ModelSettings())]
-    assert answer == ["La cuota aumenta." + (" Baja la demanda." if "Baja" in cut else "")]
+    expected_full = (
+        "La cuota aumenta." if cut == "La cuota" else "La cuota aumenta. Baja la demanda."
+    )
+    expected_refs = [first] if cut == "La cuota" else [first, second]
+    assert answer == [expected_full]
     assert searches == [question]
     assert seen[-1].previous_question == question
     assert seen[-1].previous_reply == cut
-    assert agent._last_evidence == ([first, second] if "Baja" in cut else [first])
+    assert agent._last_evidence == expected_refs
 
-    # Una segunda interrupción tampoco debe rescatar el resumen ni adelantar frases.
+    # Una segunda interrupción tampoco debe rescatar el resumen y repite el turno completo validado.
     replay = ctx.add_message(role="assistant", content="La cuota", interrupted=True)
     agent.on_conversation_item(ConversationItemAddedEvent(item=replay))
     ctx.add_message(role="user", content="Otra vez")
-    assert [x async for x in agent.llm_node(ctx, [], ModelSettings())] == ["La cuota aumenta."]
-    assert agent._last_evidence == [first]
+    assert [x async for x in agent.llm_node(ctx, [], ModelSettings())] == [expected_full]
+    assert agent._last_evidence == expected_refs
     agent.revoke()
     assert not agent._last_sentences and not agent._last_evidence
     assert [x async for x in agent.llm_node(ctx, [], ModelSettings())] == []
@@ -1074,8 +1302,8 @@ async def test_transcript_synchronizer_truncates_interrupted_speech_without_room
     agent.on_conversation_item(ConversationItemAddedEvent(item=item))
     ctx.add_message(role="user", content="Repite lo que acabas de decir")
     replayed = [chunk async for chunk in agent.llm_node(ctx, [], ModelSettings())]
-    assert replayed == [sentence1]
-    assert agent._last_evidence == [first]
+    assert replayed == [full_text]
+    assert agent._last_evidence == [first, second]
 
 
 @pytest.mark.asyncio
