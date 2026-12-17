@@ -1,5 +1,16 @@
 # Entrega local del MVP
 
+## 17 de diciembre de 2026 · Latencia en Preview
+
+La llamada de logística en la Preview recibió voz 4797 ms después de terminar el WAV. En dos turnos de los registros del agente se observaron 1764 y 201 ms de embeddings, 204 y 147 ms de SQL y 3960 y 2238 ms hasta la primera frase validada. No se pudo confirmar la correspondencia por hora con cada llamada. El pico de embeddings es una hipótesis, no una atribución concluyente.
+
+Cambio en HybridRetriever. Si la petición sigue pendiente tras 650 ms, se admite una segunda petición idéntica, como máximo una extra facturable por llamada. Se usa el primer vector válido con el plazo conjunto de cinco segundos. Sin cambios en selección de modelo, búsqueda SQL, citas ni ingesta. Con esperas simuladas de 1764 y 201 ms la etapa tardó 865 ms. Si ambas peticiones tardan 1764 ms, no hay ahorro. Pasan 178 pruebas offline, Ruff, mypy y git diff --check.
+
+Despliegue autorizado de LiveKit `ifK2JipCZYzd` activo tras las pruebas. Reversión disponible a `9rYvXPzzHDC9`. La imagen se construyó con los archivos de ejecución de `fe161d7` y la mejora de `hybrid.py` que se incorpora en este cambio. Dos llamadas desde Edge al alias de desarrollo de Vercel, despliegue `rag-voice-agent-93mjjd4yu`, con el mismo WAV en inglés y voz ES.
+
+- Primera pregunta sobre fotos en dos sesiones nuevas, 4203 y 2890 ms hasta señal audible. La búsqueda semántica tardó 1312 y 218 ms. En la primera ganó la petición original. En la segunda no hubo petición adicional. Los dos tiempos mejoran el anterior, pero no demuestran ahorro atribuible al cambio. En la primera transcripción apareció «partial» en lugar de «parcel», sin afectar a la respuesta.
+- Seguimiento sobre la foto pendiente en 3234 ms. Dos fotos correctas y plazo de dos horas desde el registro sin reinicio, con citas de Incidencias v2 en páginas 2 y 3. Audio escuchado por fragmentos, cero paquetes perdidos de 2992. Sin regresión observada, se mantiene el despliegue. Credencial temporal de Vercel revocada.
+
 ## 17 de diciembre de 2026 · Preview de desarrollo
 
 La Preview anterior tenía voz y biblioteca desactivadas por falta de configuración. Vercel tiene ahora `DOCUMENT_LINKED_PREVIEW=1` para las nuevas Previews de `codex/mvp-documental`. La interfaz usa la API pública de producción y avisa del consumo de cuota y almacenamiento reales. La sesión privada depende del dominio. Conviene conservar el enlace estable de la rama y usar PDF ficticios. El servidor de producción puede agrupar varias reservas bajo la IP de salida de la Preview.
