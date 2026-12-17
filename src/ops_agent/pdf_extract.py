@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import sys
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
@@ -16,6 +18,7 @@ from .rag.documents import DocumentPage, chunk_document
 MAX_PDF_BYTES = 10 * 1024 * 1024
 MAX_PDF_PAGES = 60
 MAX_EXTRACTED_CHARS = 160_000
+_SOURCE_ROOT = str(Path(__file__).resolve().parents[1])
 
 
 class IngestionFailureError(RuntimeError):
@@ -76,10 +79,18 @@ def extract_pdf(payload: bytes) -> ExtractedDocument:
 
 async def extract_in_subprocess(pdf: bytes) -> ExtractedDocument:
     # Los límites también aplican a PDF que se expanden mucho al descomprimirse.
+    # Vercel añade rutas al intérprete que no hereda el subproceso.
+    paths = [_SOURCE_ROOT, *sys.path]
+    keep = ("PATH", "SYSTEMROOT", "LD_LIBRARY_PATH")
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
         "ops_agent.pdf_extract",
+        env={
+            **{k: os.environ[k] for k in keep if k in os.environ},
+            "PYTHONPATH": os.pathsep.join(paths),
+            "PYTHONUTF8": "1",
+        },
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,

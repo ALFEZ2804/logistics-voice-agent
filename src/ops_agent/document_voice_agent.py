@@ -8,6 +8,7 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
+from decimal import Decimal
 from time import perf_counter
 from uuid import UUID
 
@@ -54,8 +55,12 @@ _UNITS = {
     "photo": "photo",
     "photos": "photo",
 }
+_DECIMAL = re.compile(
+    r"(?<![\d.,])([-+]?(?:\d{1,3}(?:\.\d{3})+(?=,)|\d{1,3}(?:,\d{3})+(?=\.)|\d+))"
+    r"[.,](\d{1,2})(?!\d|[.,]\d)"
+)
 _QUANTITY = re.compile(
-    rf"\b(\d{{1,6}}|{'|'.join(_NUMBERS)})\s+"
+    rf"(?<![\d.,])([-+]?\d{{1,6}}(?:\.\d{{1,2}})?|\b(?:{'|'.join(_NUMBERS)}))\s+"
     rf"(?:(calendar|business)\s+)?({'|'.join(_UNITS)})\b"
     r"(?:\s+(naturales|natural|habiles|hábiles))?",
     re.I,
@@ -83,6 +88,11 @@ y sustentado por la evidencia, sin introducir hechos externos.
 Si el usuario pide repetir, simplificar, reformular, continuar o resumir, usa el
 último turno documental válido como contexto, pero cita evidencia de este turno.
 Responde en response_language aunque la evidencia esté en otro idioma. Usa frases breves para audio.
+Mantén un tono conversacional estable. Evita listas, muletillas y coletillas de cierre.
+En consultas concretas responde solo a lo preguntado. Conserva quién realiza cada acción,
+sobre qué objeto y bajo qué condición. No traslades un requisito del conjunto a sus partes.
+Omite los pasos adyacentes y los detalles no solicitados. Si una relación no está explícita,
+no la deduzcas por proximidad entre frases.
 Si study_step es ask, devuelve una línea JSON por frase.
 Para compare devuelve {"parts":[{"answer":"dato","citation_ids":["E1"]}, ...]}.
 Una parte por source, cada una con sus propias citas, sin mencionar el título en answer.
@@ -202,20 +212,38 @@ def _comparison(raw: str, evidence: list[EvidenceChunk]) -> tuple[str, list[Evid
     return result, citations
 
 
-def _quantities(text: str) -> set[tuple[int, str, str]]:
+def _spoken_hours(sentence: str) -> str:
+    # Solo horas en punto ya validadas. No convertir duraciones, códigos ni marcas de vídeo.
+    return re.sub(
+        r"\b(la 0?1|las (?:0?[2-9]|1\d|2[0-3])):00\b(?![:.]\d|\s*(?:[ap]\.?m|horas?\b|h\b))",
+        r"\1 en punto",
+        sentence,
+        flags=re.IGNORECASE,
+    )
+
+
+def _quantities(text: str) -> set[tuple[int | Decimal, str, str]]:
     # Los minutos de «18:00 horas» no son una duración de cero horas.
-    normalized = text.casefold()
-    clocks = set()
+    normalized = text.casefold().replace("\u2212", "-")
+    quantities: set[tuple[int | Decimal, str, str]] = set()
     for hours, minutes, meridiem in _CLOCK_TIME.findall(normalized):
         hour = int(hours)
         if meridiem and 1 <= hour <= 12:
             hour = hour % 12 + (12 if meridiem == "p" else 0)
             meridiem = ""
-        clocks.add((hour * 100 + int(minutes), "clock", meridiem))
-    without_clocks = _CLOCK_TIME.sub(" ", normalized)
-    return clocks | {
+        quantities.add((hour * 100 + int(minutes), "clock", meridiem))
+
+    def decimal_value(match: re.Match[str]) -> str:
+        # Conservar también la unidad si la cifra expresa una duración.
+        whole = match[1].replace(".", "").replace(",", "")
+        number = whole + "." + match[2]
+        quantities.add((Decimal(number), "decimal", ""))
+        return number
+
+    without_clocks = _DECIMAL.sub(decimal_value, _CLOCK_TIME.sub(" ", normalized))
+    return quantities | {
         (
-            int(value) if value.isdecimal() else _NUMBERS[value],
+            _NUMBERS[value] if value in _NUMBERS else Decimal(value),
             _UNITS[unit],
             "calendar"
             if prefix == "calendar" or suffix in ("natural", "naturales")
@@ -475,7 +503,7 @@ class DocumentVoiceAgent(Agent):
             reply = self._conversation_reply(interaction)
             if (
                 plan.reply.strip()
-                and interaction in {"audio", "greeting", "thanks", "farewell", "ack", "clarify"}
+                and interaction in {"audio", "greeting", "thanks", "farewell", "ack"}
                 and not _INVALID_SPEECH.search(plan.reply)
                 and not re.search(r"\d", plan.reply)
             ):
@@ -824,15 +852,22 @@ class DocumentVoiceAgent(Agent):
                 "I can't find that in the selected documents. What detail should I look for?",
             )
         bare_answer = " ".join(streamed_sentences) if streamed_sentences else answer
-        if (
-            step == "ask"
-            and streamed_sentences
-            and (outcome not in ("answered", "partial") or "truncated_tail" in rejected_sentences)
-        ):
-            ending = self._localized(
-                "Me he quedado a medias. Si quieres, seguimos desde ahí.",
-                "I got cut off there. We can pick up where I left off.",
-            )
+        if step == "ask" and streamed_sentences and outcome != "answered":
+            if outcome != "partial" or "truncated_tail" in rejected_sentences:
+                ending = self._localized(
+                    "Me he quedado a medias. Si quieres, seguimos desde ahí.",
+                    "I got cut off there. We can pick up where I left off.",
+                )
+            elif set(rejected_sentences) == {"uncited"}:
+                ending = self._localized(
+                    "No encuentro respaldo para el resto de la pregunta.",
+                    "I couldn't find evidence for the rest of your question.",
+                )
+            else:
+                ending = self._localized(
+                    "No he podido verificar el resto de la respuesta.",
+                    "I couldn't verify the rest of the answer.",
+                )
             yield ending
             streamed_sentences.append(ending)
             answer, citations, outcome = (
@@ -919,6 +954,12 @@ class DocumentVoiceAgent(Agent):
                         for item in evidence
                     ],
                     "study_step": step,
+                    "format": (
+                        'Un único JSON compacto {"answer":"síntesis oral","citation_ids":["E1"]}. '
+                        "Incluye cada documento en ese objeto. Sin Markdown ni saltos de línea."
+                        if step in ("overview", "topics", "recent")
+                        else "Usa el formato de study_step."
+                    ),
                     "pending_question": self._exam_question,
                 },
                 ensure_ascii=False,
@@ -982,8 +1023,14 @@ class DocumentVoiceAgent(Agent):
                     "format": "Una línea JSON por frase: "
                     '{"answer":"frase","citation_ids":["E1"]}. '
                     "Emite cada línea en cuanto esté lista. No uses Markdown ni texto adicional. "
-                    "Empieza por la respuesta al dato que preguntan, si está disponible. "
-                    "Usa solo las frases necesarias y conserva las cantidades de las páginas. "
+                    "Responde a cada parte en orden con frases completas y puntuación final. "
+                    "Si falta evidencia para una parte, emite una línea con citation_ids vacío "
+                    "y sigue con las otras partes. "
+                    "Da solo el dato solicitado. Normalmente una frase breve por pregunta, "
+                    "sin describir pasos anteriores, ejemplos ni casos adicionales. "
+                    "Agrupa los elementos de una enumeración con su total en la misma frase. "
+                    "Conserva las cantidades. En inglés traduce días naturales como calendar days. "
+                    "Para datos personales ausentes no pidas identificadores ni inventes fechas. "
                     "Cada frase debe estar fundamentada en sus propios citation_ids.",
                     "study_step": "ask",
                 },
@@ -994,24 +1041,30 @@ class DocumentVoiceAgent(Agent):
         length = 0
         seen: set[str] = set()
         fenced = False
-        closed = False
+        multiline = ""
         discarding = False
 
         def accept_line(
             line: str, *, final: bool = False
         ) -> tuple[str, list[EvidenceChunk]] | None:
-            nonlocal fenced, closed, length
+            nonlocal fenced, multiline, length
             line = line.strip()
             if not line:
                 return None
-            if closed:
-                rejected.append("after_fence")
+            if line.lower() in {"```", "```json"}:
+                fenced = not fenced
                 return None
-            if not fenced and not seen and line.lower() in {"```", "```json"}:
-                fenced = True
+            # Algunos modelos devuelven un bloque JSON indentado por frase.
+            if multiline and line.startswith("{"):
+                rejected.append("json")
+                multiline = ""
+            line = multiline + line
+            multiline = ""
+            if len(line) > 1600:
+                rejected.append("line_length")
                 return None
-            if fenced and line == "```":
-                closed = True
+            if not final and line.startswith("{") and not line.endswith("}"):
+                multiline = line + "\n"
                 return None
             try:
                 validated = _stream_sentence(line, evidence)
@@ -1024,14 +1077,18 @@ class DocumentVoiceAgent(Agent):
             except _ModelAbstentionError:
                 rejected.append("uncited")
                 return None
-            sentence = validated[0]
+            sentence, refs = validated
+            if self.claim.language == Language.ES:
+                sentence = _spoken_hours(sentence)
+            if sentence[-1].isalnum():
+                sentence += "."
             if sentence in seen:
                 return None
             seen.add(sentence)
             length += len(sentence)
             if length > 1400:
                 raise _AnswerError("answer_length")
-            return validated
+            return sentence, refs
 
         async with aclosing(
             Agent.default.llm_node(self, model_context, [], model_settings)
@@ -1064,7 +1121,9 @@ class DocumentVoiceAgent(Agent):
                         buffer += part
         if not discarding and (validated := accept_line(buffer, final=True)) is not None:
             yield validated
-        if fenced and not closed:
+        if multiline:
+            rejected.append("truncated_tail")
+        if fenced:
             rejected.append("unclosed_fence")
 
     def on_conversation_item(self, event: ConversationItemAddedEvent) -> None:

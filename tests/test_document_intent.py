@@ -48,6 +48,7 @@ async def test_router_only_consumes_a_valid_intent(
         assert isinstance(system, llm.ChatMessage) and system.role == "system"
         assert isinstance(user, llm.ChatMessage) and user.role == "user"
         assert json.loads(user.text_content or "")["previous_question"] == _TURN.previous_question
+        assert json.loads(user.text_content or "")["query_languages"] == ["Spanish", "English"]
         assert not tools and conn_options.max_retry == 0
 
         async def chunks() -> AsyncIterator[llm.ChatChunk]:
@@ -63,6 +64,28 @@ async def test_router_only_consumes_a_valid_intent(
             await classify_document_turn(model, _TURN)
     else:
         assert await classify_document_turn(model, _TURN) == expected
+
+
+async def test_invalid_plan_retries_once_without_replaying_bad_output() -> None:
+    responses = iter(['{"intent":"bad-output"}', '{"intent":"document","query":"fotos photos"}'])
+
+    @asynccontextmanager
+    async def chat(
+        *, chat_ctx: llm.ChatContext, **kwargs: object
+    ) -> AsyncIterator[AsyncIterator[llm.ChatChunk]]:
+        assert "bad-output" not in str(chat_ctx.items)
+
+        async def chunks() -> AsyncIterator[llm.ChatChunk]:
+            yield llm.ChatChunk(
+                id="mock", delta=llm.ChoiceDelta(role="assistant", content=next(responses))
+            )
+
+        yield chunks()
+
+    model = Mock(spec=llm.LLM)
+    model.chat.side_effect = chat
+    assert await classify_document_turn(model, _TURN) == "document"
+    assert model.chat.call_count == 2
 
 
 async def test_router_closes_stream_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:

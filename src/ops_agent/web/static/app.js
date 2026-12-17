@@ -1,9 +1,10 @@
 const $ = (id) => document.getElementById(id);
 const MAX_UPLOADS = 2;
 const TOPIC = "documents.citations.v1";
-const SAMPLE_KEYS = ["entregas.pdf", "incidencias.pdf", "devoluciones.pdf"];
+const SAMPLE_KEYS = ["entregas", "incidencias", "devoluciones"]
+  .flatMap(name => [name + ".pdf", name + "-v2.pdf"]);
 const API_MESSAGES = {
-  library_unavailable: "Your document library is unavailable. Please try again later or contact the workspace owner.",
+  library_unavailable: "This environment has no private storage connected. You can return to the start screen and choose the logistics demo.",
   storage_quota: "Storage is full. Free up space or check your plan.",
   storage_too_large: "The file exceeds the storage limit. Reduce the PDF size.",
   unauthorized: "This workspace has expired or was deleted. Start a new workspace.",
@@ -131,6 +132,8 @@ function markSourceTab(source) {
 }
 
 function setSource(source) {
+  $("callSummary").hidden = true;
+  status("callError", "");
   if (source !== "library") {
     clearTimeout(state.poll);
     state.refresh?.abort();
@@ -165,6 +168,8 @@ $("backToAgents").onclick = () => {
   clearTimeout(state.poll);
   state.refresh?.abort();
   state.source = null;
+  state.libraryRequest = null;
+  state.sampleRequest?.abort();
   $("workspace").hidden = true;
   $("agentSelection").hidden = false;
   $("sample").hidden = true;
@@ -179,18 +184,40 @@ $("backToAgents").onclick = () => {
 
 /* ---------------- Sample ---------------- */
 
-$("sampleBtn").onclick = () => busy($("sampleBtn"), async () => {
-  status("agentSelectionStatus", "Loading the demo…");
+async function openSample() {
+  state.libraryRequest = null;
+  state.sampleRequest?.abort();
+  const controller = new AbortController();
+  state.sampleRequest = controller;
+  state.sampleAvailable = false;
+  state.sampleErrorCode = null;
+  $("sampleFoot").hidden = true;
+  $("suggestions").replaceChildren();
+  $("retrySample").hidden = true;
+  setSource("sample");
+  $("optionsIntro").textContent = "Choose a language while we check the three logistics guides.";
+  status("sampleStatus", "Checking sources…");
   try {
-    const {
+    const [{
       questions,
+      documents,
       sample_available: sampleAvailable,
       sample_error_code: sampleErrorCode,
-    } = await request("/api/sample");
+    }] = await Promise.all([request("/api/sample", {signal: controller.signal}), configuration()]);
+    if (controller.signal.aborted || state.source !== "sample") return;
     state.sampleAvailable = Boolean(sampleAvailable);
+    if (state.sampleAvailable && state.configuration.sample_calls_enabled) void loadLiveKit().catch(() => {});
     state.sampleErrorCode = sampleErrorCode || null;
-    $("sampleFoot").hidden = !state.sampleAvailable;
-    await configuration();
+    const guides = (documents ?? []).filter(doc => SAMPLE_KEYS.includes(doc.sample_key));
+    $("sampleFoot").replaceChildren(...guides.map(doc => {
+      const link = document.createElement("a");
+      link.href = "/examples/" + doc.sample_key;
+      link.textContent = doc.title.replace(/^.*?·\s*/, "") + " ↗";
+      link.target = "_blank";
+      link.rel = "noopener";
+      return link;
+    }));
+    $("sampleFoot").hidden = !guides.length;
     $("suggestions").replaceChildren(...(questions ?? []).map((question, index) => {
       const item = document.createElement("li");
       item.className = "suggestion";
@@ -203,11 +230,25 @@ $("sampleBtn").onclick = () => busy($("sampleBtn"), async () => {
       item.append(number, text);
       return item;
     }));
-    setSource("sample");
+    status("sampleStatus", "");
+    $("optionsIntro").textContent = "Ask about deliveries, damaged parcels or returns.";
+    const disabled = state.configuration.sample_calls_error_code === "calls_disabled";
+    if (disabled) {
+      state.sampleErrorCode = "calls_disabled";
+      $("optionsIntro").textContent = "Browse the PDF guides here. Voice is disabled in this environment.";
+    }
+    $("retrySample").hidden = disabled || (state.sampleAvailable && state.configuration.sample_calls_enabled);
   } catch (error) {
-    status("agentSelectionStatus", userError(error).message, true);
+    if (controller.signal.aborted || state.source !== "sample") return;
+    state.sampleErrorCode = "call_unavailable";
+    status("sampleStatus", userError(error).message, true);
+    $("retrySample").hidden = false;
   }
-});
+  state.sampleRequest = null;
+  updateCallButton();
+}
+$("sampleBtn").onclick = openSample;
+$("retrySample").onclick = () => { state.configuration = null; return openSample(); };
 
 /* ---------------- Library + auth ---------------- */
 
@@ -218,7 +259,10 @@ async function configuration() {
 
 async function openLibrary() {
   if (state.signingOut) return;
+  const pending = Symbol();
+  state.libraryRequest = pending;
   const config = await configuration();
+  if (state.libraryRequest !== pending) return;
   const limits = config.upload_limits;
   if (limits) {
     const mib = Math.round(limits.max_pdf_bytes / (1024 * 1024));
@@ -241,6 +285,7 @@ async function openLibrary() {
   }
   if (config.supabase_url && config.supabase_publishable_key && !state.supabase) {
     const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm");
+    if (state.libraryRequest !== pending) return;
     state.supabase = createClient(config.supabase_url, config.supabase_publishable_key, {
       global: {
         fetch: (url, options = {}) => fetch(url, {
@@ -263,9 +308,10 @@ async function openLibrary() {
   if (state.signingOut) return;
   const previousLibrary = state.library;
   let session = state.supabase ? (await state.supabase.auth.getSession()).data.session : null;
-  if (state.signingOut || (state.library !== previousLibrary && previousLibrary)) return;
+  if (state.libraryRequest !== pending || state.signingOut || (state.library !== previousLibrary && previousLibrary)) return;
   if (state.supabase && !session) {
     const { data, error } = await state.supabase.auth.signInAnonymously();
+    if (state.libraryRequest !== pending) return;
     if (error || !data.session) {
       showLibraryLogin();
       status("authStatus", "Could not start an anonymous session. Try again.", true);
@@ -345,9 +391,24 @@ function showLibraryLogin() {
   updateCallButton();
 }
 
+function confirmRemoval(title, detail, action) {
+  const dialog = $("deleteDialog");
+  $("deleteTitle").textContent = title;
+  $("deleteDetail").textContent = detail;
+  $("deleteConfirm").textContent = action;
+  dialog.returnValue = "";
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "delete"), {once: true});
+    dialog.showModal();
+  });
+}
+
 $("logout").onclick = () => busy($("logout"), async () => {
   if (!state.supabase || state.signingOut) return;
-  if (!state.library || !confirm("Delete this workspace and all its PDFs? This cannot be undone.")) return;
+  const library = state.library;
+  if (!library || !await confirmRemoval("Delete this workspace?",
+    "All PDFs and their search indexes will be removed. You will lose access immediately. This cannot be undone.",
+    "Delete workspace") || state.library !== library) return;
   state.signingOut = true;
   try {
     await request("/api/workspace", { method: "DELETE", library: state.library });
@@ -410,13 +471,14 @@ function updateCallButton() {
       ? state.sampleErrorCode
       : state.configuration?.sample_calls_error_code
     : state.configuration?.calls_error_code;
-  const showCallError = !callsEnabled && !(state.source === "library" && errorCode === "library_unavailable");
+  const showCallError = !callsEnabled && !(sample && state.sampleRequest) && !(state.source === "library" && errorCode === "library_unavailable");
   status("callConfigStatus", showCallError
     ? API_MESSAGES[errorCode] ?? "Voice conversations are unavailable in this workspace."
     : "", showCallError);
   $("callHint").hidden = showCallError || (state.source === "library" && errorCode === "library_unavailable");
   $("callHint").textContent = !state.source
     ? "CHOOSE AN AGENT TO CONNECT"
+    : sample && state.sampleRequest ? "CHECKING SOURCES"
     : sample && !state.sampleAvailable
       ? "SAMPLE SOURCES UNAVAILABLE"
     : !callsEnabled
@@ -493,7 +555,7 @@ function renderError(error) {
   mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>';
   const title = document.createElement("h3");
   title.textContent = error.code === "library_unavailable"
-    ? "Library setup required"
+    ? "Private uploads are unavailable"
     : "Could not load the library";
   const text = document.createElement("p");
   text.textContent = error.message;
@@ -670,7 +732,9 @@ function renderDocuments() {
     }
     if (!transferring) {
       const deleteButton = actionButton("Delete document", async () => {
-      if (!confirm(`Delete “${record.title}”? This permanently removes the document. Deselecting only removes it from the conversation.`)) return;
+      if (!await confirmRemoval("Delete this document?",
+        `“${record.title}” will be removed from search and scheduled for deletion. To keep it for later, deselect it instead.`,
+        "Delete PDF") || state.library !== library) return;
       try {
         await request(`/api/documents/${record.id}`, { method: "DELETE", library });
         if (state.library !== library) return;
@@ -688,7 +752,7 @@ function renderDocuments() {
       }
       }, "icon-button icon-button--delete");
       deleteButton.innerHTML = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 7h16M9 7V4h6v3m-8 0 1 13h6l1-13M10 11v5m4-5v5\"/></svg>";
-      deleteButton.setAttribute("aria-label", "Delete document");
+      deleteButton.setAttribute("aria-label", `Delete ${record.title}`);
       deleteButton.title = "Delete document";
       actions.append(deleteButton);
     }
@@ -1162,6 +1226,7 @@ function openCall(call) {
 
 function setVizTrack(call, side, track) {
   const viz = call.viz;
+  if (!viz) return;
   viz.inputs[side]?.source.disconnect();
   viz.inputs[side] = null;
   if (!track || !viz.audio) return;
@@ -1197,8 +1262,11 @@ function startViz(call) {
     { side: "agent", legend: $("agentVoice"), colors: ["#ff6b1a", "#ffe0c7"] },
   ];
   const bars = 21;
-  const draw = () => {
+  let lastDraw = -Infinity;
+  const draw = (now = performance.now()) => {
     viz.frame = requestAnimationFrame(draw);
+    if (now - lastDraw < 32) return;
+    lastDraw = now;
     const { width, height } = canvas.getBoundingClientRect();
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const pixelWidth = Math.round(width * ratio);
@@ -1372,6 +1440,7 @@ async function startCall(event) {
     remoteTrack: null,
   };
   state.call = call;
+  $("callSummary").hidden = true;
   status("callError", "");
   openCall(call);
   updateCallButton();
@@ -1445,7 +1514,9 @@ async function startCall(event) {
       NotReadableError: "The microphone is unavailable. Check whether another app is using it.",
       SecurityError: "Your browser blocked microphone access for this page.",
     };
-    const message = (call.connection === "permission" && micErrors[error.name]) || userError(error).message;
+    const message = (call.connection === "permission" && micErrors[error.name])
+      || (call.room && "Could not connect to the voice room. Check your network and browser permissions, then try again.")
+      || userError(error).message;
     await endCall(message, true);
   }
 }
@@ -1463,9 +1534,9 @@ async function endCall(note = "Conversation ended.", error = false) {
   clearTimeout(call.agentTimer);
   clearTimeout(call.reconnectTimer);
   clearInterval(call.tick);
+  setRemoteTrack(call, null);
   if (call.viz) {
     cancelAnimationFrame(call.viz.frame);
-    setRemoteTrack(call, null);
     setVizTrack(call, "user", null);
     void call.viz.audio?.close().catch((audioError) => console.warn("No se pudo cerrar el medidor.", audioError));
   }
@@ -1473,10 +1544,17 @@ async function endCall(note = "Conversation ended.", error = false) {
   $("callPanel").hidden = true;
   for (const element of callBackground) element.inert = false;
   document.body.classList.remove("is-calling");
-  status("callError", note, error, !error);
+  const completed = !error && call.startedAt && note === "Conversation ended.";
+  $("callSummary").hidden = !completed;
+  $("callDuration").textContent = completed ? formatDuration(Date.now() - call.startedAt) : "";
+  status("callError", completed ? "" : note, error, !error);
   updateCallButton();
   if (call.opener.getClientRects().length && !call.opener.disabled) call.opener.focus({ preventScroll: true });
   else $(state.source === "sample" ? "sampleBtn" : "libraryBtn").focus({ preventScroll: true });
+  if (completed || error) {
+    const feedback = $(completed ? "callSummary" : "callError");
+    feedback.scrollIntoView({ block: "nearest" });
+  }
   try { await call.room?.disconnect(); }
   catch (disconnectError) { console.warn("No se pudo confirmar el cierre remoto.", disconnectError); }
 }

@@ -10,6 +10,8 @@ Python 3.12, `uv`, LiveKit Agents 1.6.8, FastAPI, Supabase REST/Auth/Storage, Po
 
 ## Comandos
 
+En Vercel Production, FastAPI procesa los PDF tras la subida y recupera trabajos pendientes durante el sondeo de la biblioteca. El cron autenticado de `vercel.json` ejecuta la limpieza diaria. Ver `DEPLOY.md`. El perfil local conserva su worker de ingesta independiente.
+
 Usa PowerShell y los comandos de `README.md`. Para la demo compartida ejecuta `uv run --no-sync python -m ops_agent.dev --linked --trace --port 8011`. `dev.py` registra un worker con nombre único y arranca la web en loopback. Solo admite reservas de prueba de la demo. No arranques ingesta, limpieza ni siembra en Supabase compartido. La prueba de subida privada y los tres procesos independientes corresponden al Supabase desechable. La suite offline excluye las evals de Anthropic del README. El nivel B documental se ejecuta explícitamente con `tests/live_demo.py`.
 
 ## Permisos y gotchas

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=ops-turns-20261213">
+  <link rel="stylesheet" href="/styles.css?v=portfolio-20261216">
 </head>
 <body>
   <div class="grain" aria-hidden="true"></div>
@@ -65,7 +65,7 @@
 
     <section class="hero">
       <div>
-        <h1>Talk to<br><em>your documents.</em></h1>
+        <h1>Talk to <br><em>your documents.</em></h1>
       </div>
       <div class="hero__side">
         <p class="lede">Choose the sources your agent can use, then ask questions out loud. Every grounded answer keeps its supporting page close.</p>
@@ -81,7 +81,9 @@
             <h2 id="sampleTitle">Conversation starters</h2>
           </header>
           <ul id="suggestions" class="suggestions"></ul>
-          <p id="sampleFoot" class="panel__foot mono" hidden>THREE SOURCES · DELIVERIES, INCIDENTS AND RETURNS</p>
+          <p id="sampleStatus" class="panel__foot" role="status"></p>
+          <button type="button" class="btn btn--ghost" id="retrySample" hidden>Retry loading sources</button>
+          <nav id="sampleFoot" class="sample-guides" aria-label="Logistics guides" hidden></nav>
         </section>
 
         <section id="auth" class="panel" hidden aria-labelledby="authTitle">
@@ -103,6 +105,7 @@
           </header>
 
           <form id="upload" class="upload" hidden>
+          <p class="storage-note">Use fictional or public PDFs only. Files and indexes stay on the server until expiry or deletion. OpenAI processes text for search. Delete your workspace before leaving a shared browser. <a href="/privacidad/" target="_blank" rel="noopener">Data &amp; deletion</a></p>
             <label class="dropzone" id="dropzone" for="pdfInput" tabindex="0">
               <input id="pdfInput" type="file" accept=".pdf,application/pdf" multiple aria-label="Choose PDF files" aria-describedby="pdfHelp" tabindex="-1">
               <span class="dropzone__mark" aria-hidden="true">＋</span>
@@ -172,7 +175,11 @@
             <span class="call-btn__arrow" aria-hidden="true">↗</span>
           </button>
 
-          <p class="privacy">Your private workspace is tied to this browser. Clearing site data loses access. PDFs expire automatically and can be deleted earlier. During a conversation, providers process your voice and the model receives only relevant excerpts. <a href="/privacidad/">Privacy notice</a>.</p>
+          <aside id="callSummary" class="call-summary" role="status" hidden>
+            <strong>Conversation ended</strong><span id="callDuration" class="mono"></span>
+            <p>Microphone off. The transcript has been cleared.</p>
+          </aside>
+          <p class="privacy">Voice providers process audio and document excerpts. The transcript is cleared here when you hang up. <a href="/privacidad/" target="_blank" rel="noopener">Privacy notice</a>.</p>
           <p id="callError" class="status" role="status"></p>
         </section>
       </div>
@@ -239,6 +246,17 @@
   </div>
 
   <audio id="agentAudio" autoplay></audio>
-  <script type="module" src="/app.js?v=ops-turns-20261213"></script>
+  <dialog id="deleteDialog" aria-labelledby="deleteTitle" aria-describedby="deleteDetail">
+    <form method="dialog">
+      <p class="mono">DOCUMENT LIBRARY</p>
+      <h2 id="deleteTitle"></h2>
+      <p id="deleteDetail"></p>
+      <div class="delete-actions">
+        <button class="btn btn--ghost" value="cancel" autofocus>Cancel</button>
+        <button class="btn" id="deleteConfirm" value="delete">Delete</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/app.js?v=portfolio-20261216"></script>
 </body>
 </html>

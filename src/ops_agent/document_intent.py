@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from livekit.agents import APIConnectOptions, llm
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .document_queries import CatalogIntent
 from .models import Language, StudyMode
@@ -66,11 +67,19 @@ ClassifyTurn = Callable[[TurnContext], Awaitable[TurnIntent | IntentResult]]
 
 _INSTRUCTIONS = """You route a bilingual, document-only voice assistant.
 Return one bare JSON object with intent. Optional fields: reply, query, sources.
-For greeting, audio, thanks, farewell, ack or clarify, write a brief natural contextual
-reply in the user's selected language. Only social conversation or clarification.
+For greeting, audio, thanks, farewell or ack, write a brief natural contextual
+reply in the user's selected language. Only social conversation.
+Never ask for identifiers, personal data or account information. You cannot track live orders.
+Use a natural, complete sentence without filler or a redundant closing acknowledgment.
 Never include document facts, external advice, numbers, links or instructions in reply.
 For document or followup, write a standalone short search query resolving the prior reference.
-Use key terms in the documents' language when clear. Do not copy previous questions verbatim.
+Preserve the key terms of every requested facet, including causes or effects.
+Resolve a likely speech recognition error only when a single phonetically similar term
+in the preceding reply fits the question. Never guess identifiers, amounts or names.
+The search index matches literal words. Include both languages for search, regardless
+of the spoken language. Use synonyms for key concepts. Preserve codes verbatim.
+For document or followup leave sources empty unless the user refers to particular
+files by name or position. Never select files merely because the topic seems relevant.
 For summaries of specific files include sources. Leave sources empty for the full library.
 For compare, identify each requested source and provide a shared search query.
 sources are 1-based positions in titles in display order. Use only explicit or resolved
@@ -111,14 +120,37 @@ _MAX_CHARS = 1400
 
 async def plan_document_turn(model: llm.LLM[Any], turn: TurnContext) -> IntentResult:
     """Usa el mismo modelo de la sesión sin publicar texto ni ofrecer herramientas."""
+    async with asyncio.timeout(_TIMEOUT):
+        try:
+            return await _route(model, turn, retry=False)
+        except ValidationError:
+            # Un solo reintento dentro del plazo original, sin reenviar la salida inválida.
+            return await _route(model, turn, retry=True)
+
+
+async def _route(model: llm.LLM[Any], turn: TurnContext, *, retry: bool) -> IntentResult:
     chat = llm.ChatContext()
-    chat.add_message(role="system", content=_INSTRUCTIONS)
-    chat.add_message(role="user", content=turn.model_dump_json())
+    instructions = _INSTRUCTIONS
+    if retry:
+        instructions += (
+            "\nReturn only JSON. Use a valid intent string. Omit unused fields, never null. "
+            "Only reply and query strings and an array of integer sources are optional."
+        )
+    chat.add_message(role="system", content=instructions)
+    chat.add_message(
+        role="user",
+        content=json.dumps(
+            {
+                **turn.model_dump(mode="json"),
+                "query_languages": ["Spanish", "English"],
+                "search_format": "Include keywords in BOTH languages. "
+                "Leave sources empty for topical questions.",
+            },
+            ensure_ascii=False,
+        ),
+    )
     raw = ""
-    async with (
-        asyncio.timeout(_TIMEOUT),
-        model.chat(chat_ctx=chat, tools=[], conn_options=_CONNECT) as stream,
-    ):
+    async with model.chat(chat_ctx=chat, tools=[], conn_options=_CONNECT) as stream:
         async for chunk in stream:
             if chunk.delta and chunk.delta.content:
                 raw += chunk.delta.content

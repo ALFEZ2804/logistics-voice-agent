@@ -7,29 +7,27 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <main class="shell">
-    <h1>Privacy notice</h1>
-    <p>Development-testing version. Before third-party access is opened, the operator
-      must publish their identity, contact, legal basis, transfers and retention
-      periods confirmed for that environment. (Placeholder — operator details are
-      not final yet.)</p>
+  <main class="privacy-page">
+    <a href="/">← Back to the demo</a>
+    <h1>Privacy in this demo</h1>
+    <p>Use fictional or public material only. Choose the logistics demo to try a call
+      without uploading files. Avoid personal details, including when speaking.</p>
     <h2>What data the demo uses</h2>
     <p>To answer by voice, LiveKit carries audio and citations, Deepgram transcribes
       your voice, Anthropic receives the question, the turn context and the retrieved
-      fragments, and ElevenLabs receives the text it will speak. The application
+      document titles and fragments, and ElevenLabs receives the text it will speak. The application
       keeps the transcript and citations only during this call.</p>
-    <p>The deployed library uses Supabase anonymous sessions (no email or password
-      is collected), PDFs and their indexes. OpenAI receives fragment and question
-      text to build embeddings.
-      The sample
-      uses fictional PDFs.</p>
+    <h2>What private means</h2>
+    <p>When available, your library is tied to an anonymous Supabase session saved in
+      this browser. Anyone using the same browser profile may have access. PDFs,
+      titles, extracted text and search indexes are stored on the server.
+      OpenAI processes document fragments and search queries for retrieval.</p>
     <h2>Deletion and retention</h2>
     <p>Private PDFs expire on the date shown in your library (30 days by default). You can delete a PDF or the entire workspace earlier. Clearing browser data loses access to this anonymous session. The application excludes them from searches and removes the file
-      when any active upload authorization expires. Already-issued read links
+      during scheduled cleanup after any upload authorization expires. Cleanup runs daily in production. Already-issued read links
       may last up to a minute. Providers, logs and backups may have their own periods.</p>
-    <p>Use fictional, public or expressly shareable material. Avoid personal data
-      and confidential business information.</p>
-    <p><a href="/">Back to the home page</a></p>
+    <p>Delete your workspace before leaving a shared device. This testing environment
+      is not intended for confidential files or personal records.</p>
   </main>
 </body>
 </html>

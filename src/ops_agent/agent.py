@@ -120,6 +120,7 @@ def _build_session[TUserdata](
     la voz configurada para inglés. Así el modo español no suena a inglés leyendo español.
     """
     voice = settings.voice_for(language if document else None)
+    normalize_es = document and language == Language.ES
     return AgentSession(
         userdata=userdata,
         stt=deepgram.STT(
@@ -143,7 +144,10 @@ def _build_session[TUserdata](
             model=voice.model,
             language=voice.tts_language or NOT_GIVEN,
             api_key=settings.elevenlabs_api_key.get_secret_value(),
-            apply_text_normalization="off",
+            apply_text_normalization="on" if normalize_es else "off",
+            # Las citas se asocian al texto original, no a las cifras verbalizadas.
+            preferred_alignment="original" if normalize_es else NOT_GIVEN,
+            enable_logging=not document,
         ),
         turn_handling=TurnHandlingOptions(
             turn_detection="vad",

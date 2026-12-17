@@ -1,6 +1,78 @@
 # Entrega local del MVP
 
-Rama `codex/mvp-documental`. Árbol inicial con cambios del usuario. Sin commits. Solo entorno local, sin proveedores de pago. Seguir [PLAN.md](PLAN.md).
+Rama `codex/mvp-documental`. Seguir [PLAN.md](PLAN.md). Las notas de los bloques iniciales describen las condiciones de aquella ejecución.
+
+## 17 de diciembre de 2026 · Producción
+
+Despliegue autorizado desde `codex/mvp-documental` sin commit ni push. [Dominio público](https://logistics-voice-agent.vercel.app/). LiveKit `ops-documents` versión `EsEeAZFBxuUM`, web `rag-voice-agent-ighd2k5jz`. Referencias anteriores para reversión coordinada: `49DD6XVMD2tP` y `dpl_5gMPYx1e6hDqAwTYdbssLzFZfRdx`. Conservar la base y los PDF v1.
+
+- Supabase tenía pendiente la serie 202612130001–005. Se aplicó tras simular y se comprobaron permisos de alcance y búsqueda. Tres guías v2 listas con cinco páginas cada una. La configuración local no coincidía con el proyecto. El control de destino bloqueó la escritura y se usó la CLI autenticada del proyecto vinculado.
+- Edge, micrófono sintético y proveedores reales. Logística ES conectó en 4,03 s. Desde el final de cada pregunta hasta señal recibida transcurrieron 3,09 y 2,73 s. Cubrió los dos intentos y la consecuencia del segundo fallo, y el plazo de devolución. Ambas citas correctas en página 2. Cero paquetes perdidos en 1383 recibidos. Se oyó una pequeña repetición en la primera respuesta. La muestra no permite descartar cortes intermitentes.
+- Sin consumidor privado verificable en Railway. La limpieza autorizada retiró cinco originales pendientes desde el 11 de diciembre. Se activó ingesta en Vercel mediante tareas por documento, reintentos durante el sondeo y cron autenticado diario a las 04:15 UTC. El primer PDF quedó en cola por fallo del extractor. Se propagaron las rutas de módulos al subproceso sin pasarle claves y la repetición llegó a listo. La limpieza procesa hasta tres lotes de cien y el cron recupera una tarea pendiente. Aún no se ha observado una ejecución programada completa.
+- Biblioteca EN desde una sesión nueva, PDF sintético de incidencias. 11,98 s desde la entrada en biblioteca hasta la disponibilidad, conexión en 4,56 s, respuesta en 2,97 s. Se escucharon las dos fotos correctas y se citó la página 2, con cero pérdidas en 1104 paquetes. Al colgar, pista desconectada y transcripción vacía. Ambos espacios de ensayo se cerraron y se verificaron cero páginas privadas restantes. Los dos originales quedan pendientes de la ventana de seguridad y de la siguiente limpieza.
+
+### Verificación del despliegue final
+
+Vercel `dpl_CibkcLGfna9dz8YwkQJtutdvyC7Z`. Coinciden los hashes de JavaScript, CSS y los tres PDF con los del árbol local. Se verificaron la definición activa de la tarea diaria y el rechazo HTTP 401 de una solicitud sin credenciales. La versión v2 quedó configurada para futuros despliegues de producción.
+
+En logística EN, el primer turno se rechazó por un `ValidationError` al interpretar la respuesta del planificador. El siguiente cubrió el plazo de dos horas y la foto pendiente, con cita de Incidencias, página 3. Cero paquetes perdidos en 1337. Se desplegó el worker `f4yRGZiodFDf`, con un reintento de validación dentro de los cuatro segundos originales. La prueba controlada con salida inválida seguida de una válida pasó. Suite offline final de 172 pruebas superadas, Ruff y mypy correctos. Las evaluaciones generales de pago quedaron excluidas.
+
+La repetición con `f4yRGZiodFDf` respondió ambas preguntas de logística EN en 3500 y 2547 ms. Los enlaces apuntaron a las páginas 2 y 3 de Incidencias v2. Cero pérdidas en 2232 paquetes. El primer turno atribuyó a las fotos datos que deben constar en el expediente. Se reforzó la conservación de sujeto, objeto y condiciones al responder. El tiempo desde abrir la demo hasta habilitar el botón varió entre 1,19 y 7,23 s. Las consultas HTTP posteriores tardaron 214–268 ms en configuración y 640–701 ms en catálogo. No se aisló la causa del arranque más lento.
+
+Versión final de LiveKit `9rYvXPzzHDC9` en estado Running. Última llamada EN de logística en Edge con micrófono sintético. Demo disponible en 1,73 s, conexión en 3,27 s, primera señal de respuesta en 3328 ms. Describió correctamente las dos fotos sin exigir que el código figurase en la imagen. Se verificó el enlace `/examples/incidencias-v2.pdf#page=2`, sin pérdidas en 948 paquetes. No se repitió toda la matriz ES y privada tras este ajuste de instrucciones.
+
+## 16 de diciembre de 2026 · Evaluación de la demo
+
+Rama `codex/mvp-documental` sobre `9ec108f`. Se conservaron los cambios previos. Sin commit, push ni escrituras en producción.
+
+### Entornos
+
+- La Preview anterior enviaba la reserva de logística al servicio público de producción. No se usó ese camino para llamar. La biblioteca privada carecía de Supabase en Preview.
+- [Preview aislada](https://rag-voice-agent-92f2kbcg0-alfez2804s-projects.vercel.app/) desplegada con `DOCUMENT_PUBLIC_DEMO_PREVIEW=0` y `DOCUMENT_SAMPLE_VERSION=v2`. Verificados READY, HTML, JS, CSS, configuración, manifiesto y HTTP 200 con cabecera PDF de las tres guías. El acceso está protegido por Vercel. Sin backend remoto de desarrollo no hay voz ni biblioteca privada allí.
+- [Web local](http://127.0.0.1:8010/) con Supabase desechable en 56321, LiveKit local en 7880 y worker de voz en 8087. Ingesta de tres PDF ficticios de cinco páginas y verificación de disponibilidad. El perfil local selecciona v2 y mantiene las claves v1 para el entorno compartido. Los procesos y utilidades temporales de esta sesión no forman parte del despliegue.
+
+### Evidencia de voz
+
+- Llamadas WebRTC desde cliente Python local con entradas sintéticas y proveedores reales. Latencia desde el final del WAV hasta señal de audio recibida. Incluye detección del fin de turno. Muestra pequeña, sin extrapolar a Vercel.
+- Biblioteca ES, cinco turnos. 2054, 3330, 3409, 2351 y 2490 ms. Ocho referencias coherentes con páginas sintéticas. Se oyó variación de timbre entre frases y una hora en punto leída con dos ceros. Una confusión fonética de STT provocó una aclaración. Dos síntesis del mismo texto con ajustes distintos no justificaron cambiar la voz. Se conserva la configuración de prosodia y se solicita a ElevenLabs desactivar el registro documental. La verbalización de horas exactas en español se aplica tras validar la evidencia. No se ha revalidado acústicamente en español.
+- Logística EN inicial, cinco turnos sin citas útiles. En tres consultas aisladas el planificador produjo solo inglés y restringió archivos por afinidad. La búsqueda por archivo usa coincidencias léxicas sobre páginas en español. La búsqueda híbrida tampoco devolvió resultados para el plazo. Se añadieron términos bilingües y se limitó la aclaración a una pregunta de ámbito documental para evitar pedir identificadores.
+- Repetición EN tras introducir consultas bilingües. 3110, 3810, 4231, 3320 y 3011 ms, mediana 3320 ms. Las cinco respuestas citaron las páginas pertinentes de Entregas (2), Incidencias (2 y 3) y Devoluciones (2 y 5). Se cubrieron ambos apartados de la pregunta sobre intentos. El audio recibido de esa respuesta fue continuo pero demasiado largo. El turno de las fotos descartó una frase y omitió la imagen del embalaje. Se ajustó después la concisión y la agrupación de enumeraciones. La versión final del planificador conserva el JSON de entrada y produjo términos bilingües en las tres sondas. Aún puede inferir posiciones por tema. No se repitió la batería completa con el último ajuste.
+- No se ha demostrado una causa única de los cortes intermitentes. No hay medición de red entre Vercel y un worker remoto aislado. Una cita pertinente tampoco garantiza cobertura de todos los detalles.
+
+### Verificación adicional desde Edge
+
+Edge bloqueó el acceso a loopback al simular el origen remoto. Con la web local y micrófono sintético llegó a publicar una pista sin que se asignase trabajo al agente. Se reinició el supervisor temporal con capacidad para una llamada local y se observó un trabajo asignado y dos participantes. No se aisló el efecto del reinicio frente al cambio de capacidad. El límite es exclusivo del ensayo.
+
+La llamada local desde Edge con el planificador final sí completó el caso de las fotos. En la pista recibida se escuchan ambas imágenes requeridas, sin corte audible en esa muestra. Cita correcta en Incidencias, página 2. La respuesta aún añade instrucciones no solicitadas. Tiempos de ese turno en ms, no sumables entre sí: detección de fin 1713, planificación 965, embedding 1245, SQL 79, primera frase validada 3247 desde el inicio del procesamiento y primer byte de síntesis 428. Al colgar, resumen de 43 segundos, cero elementos de transcripción y pista de reproducción desconectada. Falta comparar la misma prueba con servicios remotos de desarrollo antes de atribuir cortes a la red o al proveedor.
+
+### Interfaz y privacidad
+
+La demo abre mientras comprueba configuración y catálogo en paralelo, precarga el SDK cuando hay voz y descarta respuestas tardías de la biblioteca. Incluye enlaces a las guías, estado de fin de llamada y confirmación de borrado. Se redujo la frecuencia de dibujo del medidor. El aviso previo a la subida explica el almacenamiento, el procesamiento externo y el acceso desde el mismo perfil. El borrado revoca acceso y programa limpieza, sin garantía de purga instantánea ni de retención cero por terceros.
+
+Edge sin desbordamiento horizontal en 375 y 1400 px. Subida sintética local, estado listo, cancelación con Escape y eliminación del espacio de ensayo verificadas. Suite offline de 162 pruebas superadas y 7 omitidas. En perfil v2, 26 pruebas de demo e ingesta superadas. Ruff, mypy (49 archivos), sintaxis JavaScript y diff sin errores.
+
+Después de la llamada se ajustó el desplazamiento al colgar. Con transporte simulado en Edge se comprobó que la tarjeta de cierre queda visible en ventanas de 375, 1024 y 1400 px de ancho.
+
+## 13 de diciembre de 2026 · Evaluación posterior al MVP
+
+Sobre `9ec108f`, cambios locales sin commit. Dos intentos de llamada autorizados, worker con nombre único y Supabase desechable `ops-mvp-local`. Solo se enviaron datos sintéticos a los proveedores en las pruebas nuevas. Sin cambios en producción. La web manual de 8010 y su worker previo no se reiniciaron para esta evaluación.
+
+### Diagnóstico y cambios
+
+- **RF-04 a RF-06.** El registro local de dos llamadas contiene 11 turnos, cinco consultas con primera frase validada, una de ellas parcial con 12 líneas rechazadas, y dos resúmenes con error JSON y respuesta alternativa. Sin texto ni audio de esas llamadas. No se puede identificar la pregunta original ni el JSON exacto.
+- Reproducción con el modelo real y extractos sintéticos. El modelo separó dos respuestas en bloques Markdown. El lector descartaba todo tras el primero. También procesaba cada línea indentada como un objeto independiente y silenciaba la falta de evidencia tras una frase válida. Ahora acepta bloques sucesivos y objetos multilínea acotados, valida cada frase antes de emitirla y distingue falta de respaldo de fallo de verificación. El planificador conserva las facetas en una búsqueda. Se pide un solo objeto compacto en resúmenes. El origen de los dos fallos históricos de resumen sigue sin confirmarse.
+- **RF-06.** Antes se aceptaba un importe diferente del citado y se podía interpretar la fracción de una duración como un entero. Se contrastan decimales de una o dos cifras, signos y miles ES/EN con las páginas citadas. La comprobación sigue siendo parcial. No prueba equivalencia semántica, cantidades escritas con palabras ni todas las unidades.
+- **RNF-02.** Con normalización desactivada, ElevenLabs omitió el separador en un importe sintético. Con normalización activa y alineación original en español documental se escuchó el importe correcto y se conservó el texto para las citas. Se piden frases completas sin coletillas y se añade punto a frases sin cierre que acaban en letra o número. Sin filtros de palabras ni llamadas adicionales por turno.
+
+### Verificación y límites
+
+- **RF-02, RF-03, RF-08.** Se subieron tres PDF sintéticos por espacio mediante la API local y se esperó a que estuvieran listos. El primer cliente agotó la espera de un evento de chat para un saludo excluido del historial. Se cerró el proceso temporal bloqueado tras solicitar la limpieza. El segundo cliente esperó al audio y completó cinco turnos ES por LiveKit con micrófono sintético. No se utilizó el navegador. Se registró un error de negociación al cerrar la sala una vez recibidos los cinco turnos.
+- Se escucharon las cinco respuestas. Comprobación manual de las nueve referencias documento/página recibidas, incluidas repeticiones. Saludo sin citas, resumen con las cinco páginas, cuota y penalización en Club 1 y 2, salida en Viajes 1 con abstención sobre precio, cierre en Taller 2. El STT separó la pregunta compuesta en dos mensajes y el agente respondió a ambas partes. Ninguna referencia incorrecta en la muestra. Falta comprobar apertura visual y exactitud con corpus más amplios.
+- Tiempo aproximado desde fin de envío del WAV hasta primera señal audible por turno, en ms, 1820, 3121, 3419, 2862 y 2740. Mediana 2862. Primera frase validada de las tres consultas en 1618, 1301 y 1693 ms desde inicio de enrutamiento. Sin comparación controlada de latencia ni medición de coste facturado.
+- Proveedor de texto con evidencia fija, cinco turnos EN y tres ES. Se comprobó cobertura de ambas partes, citas y abstención. En inglés se recuperaron dos bloques separados. Sin audio EN. El ajuste final de puntuación y el refuerzo de unidades se verificaron fuera de la llamada, sin una tercera conexión.
+- **RF-01 y RNF-04.** Ambos borrados de espacio devolvieron 202. Consulta agregada local posterior, siete documentos en borrado incluido uno previo, cero páginas asociadas y cero documentos con plazo de purga vencido. El borrado físico espera a la caducidad de la URL de subida más cinco minutos. No se verificó la purga final.
+- **RNF-03 y RNF-06.** Suite offline del README, 157 superadas y siete omitidas por FastEmbed sin modelo local. Ruff check y mypy (49 archivos) correctos. Revisión fría y de coherencia realizadas. Queda una diferencia de formato preexistente en el condicional de desarrollo de `agent.py`.
+- **Pendiente.** Se oyen cambios de tono entre frases y una lectura poco natural de la hora en punto. La comparación directa de segmentación automática frente a continua no justificó cambiar el modo. No se reprodujo la coletilla observada. Falta validar en audio inglés, interrupción y recuperación tras estos cambios, errores visibles y apertura de citas. No se declara cerrado B8.
 
 
 ## B0 · Entorno local operativo

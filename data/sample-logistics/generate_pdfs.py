@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import re
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -16,7 +16,7 @@ def pdf_for(title: str, pages: list[str], destination: Path) -> None:
     objects.append(
         b"<< /Type /Pages /Kids [" + page_refs + b"] /Count " + str(len(pages)).encode() + b" >>"
     )
-    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     for index, text in enumerate(pages, start=1):
         page_obj = 4 + (index - 1) * 2
         content_obj = page_obj + 1
@@ -25,18 +25,38 @@ def pdf_for(title: str, pages: list[str], destination: Path) -> None:
             f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_obj} 0 R >>"
         )
         objects.append(page.encode())
-        lines = [
-            title,
-            "Version 1.0 - 9 de diciembre de 2026",
-            f"Pagina {index}",
-            *re.findall(r".{1,86}(?:\s|$)", text),
+        heading, first, second, note = text.split("\n\n")
+        label, example = note.split(" | ")
+        commands = [
+            b"0.09 0.1 0.12 rg 0 680 612 112 re f",
+            b"1 0.48 0.14 rg 0 675 612 5 re f",
+            b"1 0.96 0.91 rg 50 114 512 174 re f",
+            b"1 0.48 0.14 rg 50 114 4 174 re f",
         ]
-        commands = [b"BT", b"/F1 12 Tf", b"72 740 Td"]
-        for line in lines:
-            safe = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-            commands.append(f"({safe}) Tj".encode())
-            commands.append(b"0 -24 Td")
-        commands.append(b"ET")
+
+        def line(value: str, x: int, y: int, size: int, color: str = "0.12 0.14 0.17") -> None:
+            safe = value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            commands.append(f"{color} rg BT /F1 {size} Tf {x} {y} Td ({safe}) Tj ET".encode("cp1252"))
+
+        line("RUTAS DEL PRADO    /    OPERACIONES", 50, 752, 11, "1 0.65 0.37")
+        line(title, 50, 706, 26, "1 1 1")
+        line(f"{index:02}   /   {len(pages):02}", 510, 752, 11, "1 1 1")
+        line(heading, 50, 618, 23)
+        y = 565
+        for paragraph in (first, second):
+            for row in textwrap.wrap(paragraph, width=76):
+                line(row, 50, y, 13)
+                y -= 21
+            y -= 18
+        if y < 285:
+            raise ValueError(heading)
+        line(label.upper(), 72, 254, 11, "0.6 0.24 0.05")
+        for offset, row in enumerate(textwrap.wrap(example, width=72)):
+            if offset >= 6:
+                raise ValueError(label)
+            line(row, 72, 225 - offset * 19, 12)
+        line("GUÍA INTERNA   /   EMPRESA FICTICIA   ·   EDICIÓN  2.0", 50, 58, 10, "0.34 0.36 0.4")
+        line(f"Pág. {index}", 517, 58, 10)
         stream = b"\n".join(commands)
         objects.append(
             b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream"
@@ -63,11 +83,8 @@ def main() -> None:
         if source.name == "README.md":
             continue
         text = source.read_text(encoding="utf-8")
-        parts = re.split(r"(?=Pagina [1-4]:)", text)
-        pages = [part.strip() for part in parts if part.strip() and not part.startswith("#")]
-        while len(pages) < 4:
-            pages.append("Contenido de prueba.")
-        pdf_for(source.stem.replace("-", " ").title(), pages[:4], OUT / f"{source.stem}.pdf")
+        title, *pages = text.strip().split("\n\n## ")
+        pdf_for(title.removeprefix("# "), pages, OUT / f"{source.stem}-v2.pdf")
 
 
 if __name__ == "__main__":

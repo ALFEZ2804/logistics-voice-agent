@@ -29,6 +29,7 @@ Gotchas de entorno (aprendidos en la recuperación de 2026-12-11):
 - En local solo debe quedar un servidor web (el puerto que elijas, normalmente 8010). Servidores viejos en otros puertos sirven código anterior y simulan una caída que no existe; ciérralos antes de depurar.
 - El enlace `.vercel` del repo debe apuntar al proyecto `rag-voice-agent`; enlazar el proyecto antiguo despliega en el sitio equivocado sin error visible.
 - Cambiar variables de entorno en Vercel no surte efecto hasta redesplegar: el despliegue captura la configuración al construirse.
+- Para una Preview de logística sin secretos, usa `vercel deploy --target preview --env DOCUMENT_PUBLIC_DEMO_PREVIEW=1` desde una copia limpia vinculada a `rag-voice-agent`. La opción solo se activa en `VERCEL_ENV=preview` y solo para ese despliegue. Consulta la API pública de `logistics-voice-agent.vercel.app` y reserva llamadas de ejemplo con el worker de producción. Cada llamada usa cuota pública y las visitas pueden compartir la IP de salida. La biblioteca privada y las subidas quedan desactivadas. Comprueba `sample_calls_enabled` en `/api/config` y `sample_available` en `/api/sample`. Una nueva Preview automática de Git no hereda esa opción.
 - Al tocar JS o CSS de `web/static`, sube el sufijo `?v=` de `index.html`; sin eso, el navegador conserva el bundle anterior (y `/api/config` se cachea durante la vida de la pestaña).
 - `ops-agent dev` sigue funcionando, pero el CLI de Python avisa de que está deprecado frente a `lk agent dev`.
 
@@ -83,4 +84,4 @@ datos de esa prueba. El script solo permite URLs de loopback y no necesita prove
 
 ## Despliegue
 
-Web, worker de voz y worker de ingesta se despliegan por separado. El orden, rollback, variables y limpieza están en [`DEPLOY.md`](DEPLOY.md). La especificación vigente está en [`SPEC.md`](SPEC.md); consulta [`ARCHITECTURE.md`](ARCHITECTURE.md) para el mapa y [`ARCHITECTURE_AUDIT.md`](ARCHITECTURE_AUDIT.md) para el diagnóstico de rendimiento.
+Vercel Production sirve la web y procesa las subidas. LiveKit Cloud ejecuta el worker de voz. El perfil local usa un worker de ingesta independiente. El orden, rollback, variables y limpieza están en [`DEPLOY.md`](DEPLOY.md). La especificación vigente está en [`SPEC.md`](SPEC.md). Consulta [`ARCHITECTURE.md`](ARCHITECTURE.md) para el mapa y [`ARCHITECTURE_AUDIT.md`](ARCHITECTURE_AUDIT.md) para el diagnóstico de rendimiento.

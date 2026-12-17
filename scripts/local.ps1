@@ -9,6 +9,7 @@ if ($LASTEXITCODE -ne 0 -or $localStatus.API_URL -ne "http://127.0.0.1:56321") {
     throw "Se requiere la instancia desechable ops-mvp-local."
 }
 $env:OPS_LOCAL = "1"
+$env:DOCUMENT_SAMPLE_VERSION = "v2"
 $env:SUPABASE_URL = $localStatus.API_URL
 $env:SUPABASE_SECRET_KEY = $localStatus.SERVICE_ROLE_KEY
 $env:SUPABASE_PUBLISHABLE_KEY = $localStatus.ANON_KEY

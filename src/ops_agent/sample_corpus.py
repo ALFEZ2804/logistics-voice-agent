@@ -1,5 +1,6 @@
 """Identidad y preguntas del corpus de ejemplo compartidas por API e ingesta."""
 
+import os
 from pathlib import Path
 
 EXAMPLES = Path(__file__).parent / "web" / "static" / "examples"
@@ -8,6 +9,9 @@ SAMPLE_TITLES = {
     "incidencias.pdf": "Rutas del Prado · Incidencias y escalado",
     "devoluciones.pdf": "Rutas del Prado · Devoluciones",
 }
+if os.getenv("DOCUMENT_SAMPLE_VERSION", "v1").strip() == "v2":
+    SAMPLE_TITLES = {key.replace(".pdf", "-v2.pdf"): title for key, title in SAMPLE_TITLES.items()}
+
 SAMPLE_QUESTIONS = [
     "How many delivery attempts does Rutas del Prado make?",
     "What documents are required for incident INC-DAN-02, and how quickly is it escalated?",

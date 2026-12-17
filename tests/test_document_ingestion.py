@@ -80,12 +80,15 @@ def test_encrypted_pdf_rejected_and_blank_page_preserved() -> None:
         ("entregas.pdf", [(2, "dos intentos"), (3, "24 horas"), (4, "SHP-1042")]),
         ("incidencias.pdf", [(2, "dos fotos"), (3, "dos horas")]),
         ("devoluciones.pdf", [(2, "15 dias naturales")]),
+        ("entregas-v2.pdf", [(2, "dos intentos"), (3, "24 horas"), (2, "SHP-1042")]),
+        ("incidencias-v2.pdf", [(2, "dos fotos"), (3, "dos horas")]),
+        ("devoluciones-v2.pdf", [(2, "15 días naturales"), (5, "reembolso")]),
     ],
 )
 def test_corpus_facts_on_physical_pages(name: str, expected: list[tuple[int, str]]) -> None:
-    assert name in SAMPLE_TITLES
+    assert any(key.replace("-v2", "") == name.replace("-v2", "") for key in SAMPLE_TITLES)
     pages = extract_pdf((EXAMPLES / name).read_bytes()).pages
-    assert [page.page for page in pages] == [1, 2, 3, 4]
+    assert [page.page for page in pages] == list(range(1, 6 if "-v2" in name else 5))
     for physical_page, term in expected:
         assert term in " ".join(pages[physical_page - 1].text.split())
 

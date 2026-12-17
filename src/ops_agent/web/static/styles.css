@@ -1683,3 +1683,46 @@ body {
   .toolbar input { flex: 1 1 80px; min-width: 0; }
   .toolbar select { min-width: 92px; max-width: 110px; font-size: 10px; }
 }
+
+#sampleStatus:empty, #callError:empty, #uploadStatus:empty { display: none; }
+#retrySample { margin: 0 20px 20px; }
+.storage-note, .call-summary p, #deleteDetail {
+  margin: 0 0 14px; color: var(--ink-dim); font-size: 13px; line-height: 1.6;
+}
+.storage-note a, .privacy-page a { color: var(--amber-soft); text-underline-offset: 3px; }
+.dropzone { border-radius: 12px; padding: 18px 14px; flex-wrap: wrap; gap: 12px; }
+.dropzone__copy { flex: 1 1 170px; }
+.dropzone__mark {
+  display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px;
+  background: #312319; font-size: 21px;
+}
+.dropzone__meta { white-space: normal; color: var(--ink-dim); font-size: 10px; }
+.queue__item { border-radius: 10px; background: var(--surface-2); padding: 12px; gap: 10px; }
+.queue__status { color: var(--amber-soft); font-size: 10px; }
+.queue__item.is-error .queue__name { color: var(--danger); }
+.queue__dismiss { width: 32px; height: 32px; border-radius: 50%; color: var(--ink-dim); }
+.queue__dismiss:hover { background: var(--line-2); }
+.call-summary {
+  margin: 12px 20px; padding: 15px 16px; border: 1px solid var(--line-2);
+  background: var(--surface-2); border-radius: 12px; font-size: 14px;
+}
+.call-summary span { float: right; color: var(--amber-soft); font-size: 12px; }
+.call-summary p { margin: 4px 0 0; }
+#deleteDialog {
+  width: min(420px, 92vw); margin: auto; padding: 26px; border-radius: 18px;
+  border: 1px solid var(--line-2); color: var(--ink); background: var(--surface);
+  box-shadow: 0 20px 70px #0008;
+}
+#deleteDialog::backdrop { background: #000a; backdrop-filter: blur(5px); }
+#deleteDialog .mono { color: var(--amber); font-size: 11px; }
+#deleteDialog h2 { font-size: 23px; margin: 12px 0; }
+#deleteDetail { overflow-wrap: anywhere; }
+.delete-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; flex-wrap: wrap; }
+#deleteConfirm { background: #ffaba2; color: #28120e; border-color: transparent; }
+#deleteConfirm:hover { background: #ffc0ba; }
+.privacy-page { max-width: 720px; margin: 0 auto; padding: 52px 24px; line-height: 1.65; }
+.privacy-page h2 { font-size: 21px; margin: 28px 0 8px; }
+.privacy-page p { color: var(--ink-dim); margin: 12px 0; }
+.sample-guides:not([hidden]) { display: flex; flex-wrap: wrap; gap: 12px 18px; padding: 20px; }
+.call-summary, #callError { scroll-margin-block: 84px; }
+.sample-guides a { font-size: 13px; color: var(--amber-soft); text-underline-offset: 3px; }

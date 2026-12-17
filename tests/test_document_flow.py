@@ -12,7 +12,10 @@ from ops_agent.web.server import app, get_document_settings
 
 
 @pytest.mark.asyncio
-async def test_complete_only_enqueues_even_with_embeddings_key(client: httpx.AsyncClient) -> None:
+@pytest.mark.parametrize("vercel", [False, True])
+async def test_complete_scoped_ingestion(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, vercel: bool
+) -> None:
     from unittest.mock import AsyncMock
     from uuid import uuid4
 
@@ -26,6 +29,9 @@ async def test_complete_only_enqueues_even_with_embeddings_key(client: httpx.Asy
     store = AsyncMock(spec=SupabaseLibrary)
     store.authenticate.return_value = owner
     store.complete.return_value = {"id": str(document), "status": "queued"}
+    monkeypatch.setenv("VERCEL_ENV", "production" if vercel else "development")
+    monkeypatch.setattr(app.state, "http_client", client, raising=False)
+    store.rpc.return_value = None
     app.dependency_overrides[get_backend] = lambda: store
     app.dependency_overrides[get_document_settings] = lambda: DocumentSettings(
         _env_file=None,  # type: ignore[call-arg]
@@ -36,7 +42,38 @@ async def test_complete_only_enqueues_even_with_embeddings_key(client: httpx.Asy
     assert response.status_code == 202
     assert response.json()["status"] == "queued"
     store.complete.assert_awaited_once_with(owner, document, uploads_enabled=True)
+    if vercel:
+        store.rpc.assert_awaited_once_with("claim_ingestion", p_only=[str(document)])
+        store.rpc.reset_mock()
+        store.list_documents.return_value = [
+            {"id": str(document), "status": "processing"},
+            {"id": str(uuid4()), "status": "ready"},
+        ]
+        assert (await client.get("/api/documents")).status_code == 200
+        store.list_documents.assert_awaited_once_with(owner)
+        store.rpc.assert_awaited_once_with("claim_ingestion", p_only=[str(document)])
+    else:
+        store.rpc.assert_not_awaited()
+
+
+async def test_cleanup_auth(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from ops_agent.web.server import get_backend
+
+    store = AsyncMock()
+    row = {"id": "test", "storage_path": "test.pdf"}
+    store.rpc.side_effect = [[row] * 100, [row]]
+    app.dependency_overrides[get_backend] = lambda: store
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("CRON_SECRET", "test")
+    assert (await client.get("/api/maintenance")).status_code == 401
     store.rpc.assert_not_awaited()
+    response = await client.get("/api/maintenance", headers={"Authorization": "Bearer test"})
+    assert response.status_code == 200
+    assert store.rpc.await_count == 2
+    store.rpc.assert_awaited_with("cleanup_documents")
+    assert store.remove.await_count == 101
 
 
 def test_document_chunks_keep_pages_and_overlap() -> None:
@@ -67,6 +104,43 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
     ) as value:
         yield value
     app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_public_preview_only_relays_logistics(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "logistics-voice-agent.vercel.app"
+        assert not request.url.query
+        assert "authorization" not in request.headers and "cookie" not in request.headers
+        if request.url.path == "/api/config":
+            return httpx.Response(
+                200, json={"sample_calls_enabled": True, "library_available": True}
+            )
+        if request.url.path == "/api/sample":
+            return httpx.Response(200, json={"sample_available": True})
+        assert request.url.path == "/api/calls"
+        assert json.loads(request.content) == {"source": "sample", "mode": "ask", "language": "es"}
+        return httpx.Response(201, json={"token": "synthetic"})
+
+    monkeypatch.setenv("DOCUMENT_PUBLIC_DEMO_PREVIEW", "1")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    assert not (await client.get("/api/config")).json()["sample_calls_enabled"]
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    client.headers.update({"Authorization": "Bearer test", "Cookie": "example=test"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as remote:
+        monkeypatch.setattr(app.state, "http_client", remote, raising=False)
+        config = (await client.get("/api/config")).json()
+        assert config["sample_calls_enabled"] and not config["library_available"]
+        assert not config["uploads_enabled"] and not config["calls_enabled"]
+        assert (await client.get("/api/sample?ignored=yes")).json()["sample_available"]
+        assert (await client.get("/api/documents")).status_code == 403
+        assert (await client.post("/api/calls", json={"source": "library"})).status_code == 403
+        result = await client.post("/api/calls", json={"source": "sample", "language": "es"})
+        assert result.status_code == 201 and result.json() == {"token": "synthetic"}
 
 
 @pytest.mark.asyncio

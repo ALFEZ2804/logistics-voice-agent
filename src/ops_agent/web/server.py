@@ -17,18 +17,20 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from fastapi import Depends, FastAPI, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from livekit import api
 from pydantic import BaseModel, ValidationError
 
 from ..config import DEFAULT_LIVEKIT_AGENT_NAME, DocumentSettings
+from ..ingestion import cleanup_once, process_pending
 from ..library_store import SupabaseLibrary
 from ..logging import get_logger
 from ..models import CallRequest, CallSource, DocumentError, DocumentReservation
 from ..pdf_extract import MAX_EXTRACTED_CHARS, MAX_PDF_BYTES, MAX_PDF_PAGES
 from ..rag.documents import MAX_DOCUMENT_CHUNKS
+from ..rag.embeddings import OpenAIEmbeddings
 from ..sample_corpus import sample_manifest
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -60,6 +62,8 @@ Config = Annotated[DocumentSettings, Depends(get_document_settings)]
 
 
 def get_backend(request: Request, settings: Config) -> SupabaseLibrary:
+    if _public_preview():
+        raise DocumentError("library_unavailable", "Solo demo de logística.", 403)
     demo = getattr(request.app.state, "demo_store", None)
     if isinstance(demo, SupabaseLibrary):
         if request.url.path not in {"/api/sample", "/api/calls"}:
@@ -144,8 +148,50 @@ def _unsafe_local_dispatch(request: Request, settings: DocumentSettings) -> bool
         return host.lower().rstrip(".") == "localhost"
 
 
+def _public_preview() -> bool:
+    return os.getenv("VERCEL_ENV") == "preview" and os.getenv("DOCUMENT_PUBLIC_DEMO_PREVIEW") == "1"
+
+
+async def _public_demo(request: Request, call: CallRequest | None = None) -> JSONResponse:
+    # Rutas fijas. Nunca reenviar cookies, cabeceras, parámetros ni documentos del visitante.
+    origin = "https://logistics-voice-agent.vercel.app"
+    if call is not None:
+        if call.source != CallSource.SAMPLE:
+            raise DocumentError("library_unavailable", "Solo demo de logística.", 403)
+        outgoing = httpx.Request(
+            "POST",
+            origin + "/api/calls",
+            json={"source": "sample", "mode": "ask", "language": call.language.value},
+        )
+    else:
+        endpoint = "/api/config" if request.url.path == "/api/config" else "/api/sample"
+        outgoing = httpx.Request("GET", origin + endpoint)
+    try:
+        response = await request.app.state.http_client.send(outgoing)
+        body = response.json()
+        if not isinstance(body, dict) or response.is_redirect:
+            raise ValueError
+    except (httpx.HTTPError, ValueError) as exc:
+        raise DocumentError("call_unavailable", "Demo no disponible.", 503) from exc
+    if request.url.path == "/api/config":
+        body = {
+            "library_available": False,
+            "uploads_enabled": False,
+            "calls_enabled": False,
+            "calls_error_code": "library_unavailable",
+            "sample_calls_enabled": body.get("sample_calls_enabled") is True,
+            "sample_calls_error_code": body.get("sample_calls_error_code"),
+        }
+    result = _response(body, response.status_code)
+    if "retry-after" in response.headers:
+        result.headers["Retry-After"] = response.headers["retry-after"]
+    return result
+
+
 @app.get("/api/config")
 async def config(request: Request, settings: Config) -> JSONResponse:
+    if _public_preview():
+        return await _public_demo(request)
     demo_only = hasattr(request.app.state, "demo_store")
     library_available = bool(
         settings.supabase_url and settings.supabase_publishable_key and settings.supabase_secret_key
@@ -192,6 +238,8 @@ async def config(request: Request, settings: Config) -> JSONResponse:
 
 @app.get("/api/sample")
 async def sample(request: Request, settings: Config) -> JSONResponse:
+    if _public_preview():
+        return await _public_demo(request)
     # Keep the public demo chooser independent from private-library availability.
     # Sample voice calls still require the shared document store in /api/calls.
     sample_available = False
@@ -226,8 +274,15 @@ async def reserve_document(request: Request, settings: Config) -> JSONResponse:
 
 
 @app.get("/api/documents")
-async def list_documents(request: Request, store: Backend) -> JSONResponse:
-    return _response({"documents": await store.list_documents(await _owner(request, store))})
+async def list_documents(
+    request: Request, store: Backend, settings: Config, tasks: BackgroundTasks
+) -> JSONResponse:
+    documents = await store.list_documents(await _owner(request, store))
+    if settings.document_uploads_enabled and os.getenv("VERCEL_ENV") == "production":
+        pending = [row["id"] for row in documents if row["status"] in {"queued", "processing"}]
+        if pending:
+            _schedule_ingestion(tasks, request, settings, store, pending)
+    return _response({"documents": documents})
 
 
 @app.get("/api/documents/{doc_id}")
@@ -235,19 +290,58 @@ async def get_document(doc_id: UUID, request: Request, store: Backend) -> JSONRe
     return _response(await store.get_document(await _owner(request, store), doc_id))
 
 
+@app.get("/api/maintenance")
+async def maintenance(
+    request: Request, store: Backend, settings: Config, tasks: BackgroundTasks
+) -> JSONResponse:
+    secret = os.getenv("CRON_SECRET", "").strip()
+    if not secret or os.getenv("VERCEL_ENV") != "production" or not hmac.compare_digest(
+        request.headers.get("authorization", "").encode(), f"Bearer {secret}".encode()
+    ):
+        return _response({"error": "unauthorized"}, 401)
+    failures = await cleanup_once(store, batches=3)
+    if settings.document_uploads_enabled:
+        _schedule_ingestion(tasks, request, settings, store, None)
+    return _response({"failed": failures}, 503 if failures else 200)
+
+
+def _schedule_ingestion(
+    tasks: BackgroundTasks,
+    request: Request,
+    settings: DocumentSettings,
+    store: SupabaseLibrary,
+    ids: list[str] | None,
+) -> None:
+    if os.getenv("VERCEL_ENV") != "production":
+        return
+    if not settings.openai_api_key:
+        raise DocumentError("provider_unavailable", "Ingesta no disponible.", 503)
+    embeddings = OpenAIEmbeddings(
+        settings.openai_api_key.get_secret_value(), request.app.state.http_client
+    )
+    tasks.add_task(process_pending, store, embeddings, ids)
+
+
 @app.post("/api/documents/{doc_id}/complete")
 async def complete(
-    doc_id: UUID, request: Request, settings: Config, store: Backend
+    doc_id: UUID, request: Request, settings: Config, store: Backend, tasks: BackgroundTasks
 ) -> JSONResponse:
     owner = await _owner(request, store)
     result = await store.complete(owner, doc_id, uploads_enabled=settings.document_uploads_enabled)
+    if result["status"] == "queued":
+        _schedule_ingestion(tasks, request, settings, store, [str(doc_id)])
     return _response(result, 202)
 
 
 @app.post("/api/documents/{doc_id}/retry")
-async def retry(doc_id: UUID, request: Request, store: Backend) -> JSONResponse:
+async def retry(
+    doc_id: UUID, request: Request, settings: Config, store: Backend, tasks: BackgroundTasks
+) -> JSONResponse:
     owner = await _owner(request, store)
-    return _response(await store.change(owner, doc_id, "retry"), 202)
+    result = await store.change(owner, doc_id, "retry")
+    if result["status"] == "queued":
+        _schedule_ingestion(tasks, request, settings, store, [str(doc_id)])
+    return _response(result, 202)
 
 
 @app.delete("/api/workspace")
@@ -271,6 +365,8 @@ async def file(doc_id: UUID, request: Request, store: Backend) -> JSONResponse:
 @app.post("/api/calls")
 async def create_call(request: Request, settings: Config) -> JSONResponse:
     call = await _model(request, CallRequest)
+    if _public_preview():
+        return await _public_demo(request, call)
     if not settings.document_calls_enabled:
         raise DocumentError("calls_disabled", "Las llamadas documentales están desactivadas.", 503)
     if _unsafe_local_dispatch(request, settings):

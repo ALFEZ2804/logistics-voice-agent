@@ -9,7 +9,7 @@ import pytest
 from livekit.agents import Agent, ConversationItemAddedEvent, ModelSettings, llm
 from pypdf import PdfReader
 
-from demo_cases import CASES, Case
+from demo_cases import CASES, DELIVERIES, Case
 from document_test_routes import intents
 from ops_agent.document_voice_agent import DocumentVoiceAgent
 from ops_agent.models import CallClaim, EvidenceChunk, Language, StudyMode
@@ -72,7 +72,7 @@ async def test_demo_fact_and_repeat(monkeypatch: pytest.MonkeyPatch, case: Case)
 @pytest.mark.parametrize("evidence", [False, True])
 async def test_unknown_fact_abstains(monkeypatch: pytest.MonkeyPatch, evidence: bool) -> None:
     async def retrieve(query: str) -> list[EvidenceChunk]:
-        return [page("entregas.pdf")] if evidence else []
+        return [page(DELIVERIES)] if evidence else []
 
     async def generate(*args: object) -> AsyncIterator[str]:
         assert evidence
@@ -104,7 +104,7 @@ async def test_study_steps(
     seen: list[str] = []
 
     async def retrieve(query: str) -> list[EvidenceChunk]:
-        return [page("entregas.pdf")]
+        return [page(DELIVERIES)]
 
     async def generate(agent: Agent, ctx: llm.ChatContext, *args: object) -> AsyncIterator[str]:
         item = ctx.items[-1]

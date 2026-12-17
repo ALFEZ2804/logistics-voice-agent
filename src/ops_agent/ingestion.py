@@ -85,11 +85,37 @@ async def process_document(
     """Procesa un documento ya subido reclamando su lease; False si no estaba en cola.
 
     """
-    lease = await store.rpc("claim_ingestion", p_only=[document_id])
+    return await process_pending(store, embeddings, [document_id])
+
+
+async def process_pending(
+    store: SupabaseLibrary, embeddings: OpenAIEmbeddings, ids: list[str] | None
+) -> bool:
+    lease = await store.rpc("claim_ingestion", p_only=ids)
     if lease is None:
         return False
     await _ingest(store, embeddings, Lease.model_validate(lease))
     return True
+
+
+async def cleanup_once(store: SupabaseLibrary, *, batches: int = 1) -> int:
+    for _ in range(batches):
+        failures, size = await _cleanup_batch(store)
+        if failures or size < 100:
+            return failures
+    return 0
+
+
+async def _cleanup_batch(store: SupabaseLibrary) -> tuple[int, int]:
+    pending = await store.rpc("cleanup_documents")
+    failures = 0
+    for row in pending:
+        try:
+            await store.remove(row["id"], row["storage_path"])
+        except DocumentError:
+            failures += 1
+            _log.warning("storage_cleanup_unavailable")
+    return failures, len(pending)
 
 
 async def run_worker(store: SupabaseLibrary, embeddings: OpenAIEmbeddings) -> None:
@@ -98,12 +124,7 @@ async def run_worker(store: SupabaseLibrary, embeddings: OpenAIEmbeddings) -> No
         try:
             if monotonic() >= next_cleanup:
                 next_cleanup = monotonic() + 60
-                pending = await store.rpc("cleanup_documents")
-                for row in pending:
-                    try:
-                        await store.remove(row["id"], row["storage_path"])
-                    except DocumentError:
-                        _log.warning("storage_cleanup_unavailable")
+                await cleanup_once(store)
                 metrics = await store.rpc("ingestion_metrics")
                 _log.info(
                     "cleanup_cycle",

@@ -12,6 +12,14 @@ from ops_agent.document_voice_agent import DocumentVoiceAgent, PendingTurn, vali
 from ops_agent.models import CallClaim, EvidenceChunk, Language, StudyMode
 
 
+def test_spoken_hours_preserve_non_clock_numbers() -> None:
+    from ops_agent.document_voice_agent import _spoken_hours
+
+    assert _spoken_hours("A las 16:00.") == "A las 16 en punto."
+    other = "A las 16:30, las 4:00 pm, las 10:00:25 y el código 15:00."
+    assert _spoken_hours(other) == other
+
+
 def _chunk() -> EvidenceChunk:
     return EvidenceChunk(
         id="E1",
@@ -358,6 +366,72 @@ async def test_answer_streams_before_model_finishes(monkeypatch: pytest.MonkeyPa
     assert [item async for item in stream] == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["E2", "", "E9"])
+async def test_compound_turn_keeps_each_verified_page(
+    monkeypatch: pytest.MonkeyPatch, second: str
+) -> None:
+    import asyncio
+    import json
+
+    first = _chunk()
+    later = first.model_copy(update={"page": 2, "text": "Se pierde la plaza."})
+    payloads: list[str] = []
+
+    async def retrieve(query: str) -> list[EvidenceChunk]:
+        return [first, later]
+
+    async def send(payload: str) -> None:
+        payloads.append(payload)
+
+    async def generate(*args: object) -> AsyncIterator[str]:
+        yield '```json\n{"answer":"Tienes diez días.","citation_ids":["E1"]}\n```\n'
+        yield "\n```json\n"
+        yield json.dumps(
+            {"answer": "Se pierde la plaza", "citation_ids": [second] if second else []},
+            indent=2,
+        )
+        yield "\n```"
+
+    monkeypatch.setattr(Agent.default, "llm_node", staticmethod(generate))
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        classify=intents("document"),
+    )
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="¿Qué plazo tengo y qué pasa si me retraso?")
+    output = "".join([x async for x in agent.llm_node(ctx, [], ModelSettings())]).strip()
+    assert output.startswith("Tienes diez días.")
+    assert ("Se pierde la plaza." in output) == (second == "E2")
+    if second != "E2":
+        assert "resto" in output
+    agent.on_conversation_item(
+        ConversationItemAddedEvent(item=llm.ChatMessage(role="assistant", content=[output]))
+    )
+    await asyncio.sleep(0)
+    pages = [c["page"] for c in json.loads(payloads[0])["citations"]]
+    assert pages == ([1, 2] if second == "E2" else [1])
+
+
+@pytest.mark.parametrize(
+    ("source", "valid", "invalid"),
+    [
+        ("847,90 euros", "847.90 euros", "947.90 euros"),
+        ("1.847,90 euros", "1847.90 euros", "1.947,90 euros"),
+        ("\u2212847,90 euros", "-847.9 euros", "847.90 euros"),
+        ("1,5 horas", "1.5 hours", "5 horas"),
+        ("1,5 horas", "1.50 hours", "1.5 days"),
+    ],
+)
+def test_decimal_requires_support_on_the_cited_page(source: str, valid: str, invalid: str) -> None:
+    price = _chunk().model_copy(update={"text": source})
+    raw = '{"answer":"VALUE","citation_ids":["E1"]}'
+    assert validated_answer(raw.replace("VALUE", valid), [price])
+    assert validated_answer(raw.replace("VALUE", invalid), [price]) is None
+
+
 @pytest.mark.parametrize("opening", ["", "```json\n"])
 @pytest.mark.parametrize("split_long_line", [False, True])
 @pytest.mark.asyncio
@@ -405,6 +479,7 @@ async def test_bad_sentence_does_not_interrupt_other_grounded_sentences(
     assert output == [
         "Tienes diez días. ",
         "Solicita el reembolso. ",
+        "No he podido verificar el resto de la respuesta.",
     ]
 
 
