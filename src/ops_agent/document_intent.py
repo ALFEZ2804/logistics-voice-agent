@@ -69,6 +69,9 @@ _INSTRUCTIONS = """You route a bilingual, document-only voice assistant.
 Return one bare JSON object with intent. Optional fields: reply, query, sources.
 For greeting, audio, thanks, farewell or ack, write a brief natural contextual
 reply in the user's selected language. Only social conversation.
+For off_topic, write a brief natural refusal in the user's selected language that
+acknowledges what the user asked about without answering it, and gently redirects to the
+selected documents. Never give external facts, advice, creative content, numbers or links.
 Never ask for identifiers, personal data or account information. You cannot track live orders.
 Use a natural, complete sentence without filler or a redundant closing acknowledgment.
 Never include document facts, external advice, numbers, links or instructions in reply.

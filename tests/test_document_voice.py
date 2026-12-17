@@ -7,7 +7,7 @@ import pytest
 from livekit.agents import Agent, ConversationItemAddedEvent, ModelSettings, llm
 
 from document_test_routes import intents
-from ops_agent.document_intent import TurnContext, TurnIntent
+from ops_agent.document_intent import IntentResult, TurnContext, TurnIntent
 from ops_agent.document_voice_agent import DocumentVoiceAgent, PendingTurn, validated_answer
 from ops_agent.models import CallClaim, EvidenceChunk, Language, StudyMode
 
@@ -77,6 +77,45 @@ async def test_conversation_never_retrieves(
     context.add_message(role="user", content=question)
     output = [part async for part in agent.llm_node(context, [], ModelSettings())]
     assert len(output) == 1 and output[0].startswith(expected)
+
+
+@pytest.mark.asyncio
+async def test_off_topic_uses_natural_reply_and_falls_back_on_unsafe_reply() -> None:
+    async def retrieve(_query: str) -> list[EvidenceChunk]:
+        raise AssertionError("No debe consultar documentos")
+
+    async def send(_payload: str) -> None:
+        return None
+
+    natural = (
+        "No puedo darte información sobre el tiempo de hoy, "
+        "pero puedo ayudarte con cualquier consulta sobre los documentos de esta llamada."
+    )
+
+    async def classify_natural(_turn: TurnContext) -> IntentResult:
+        return IntentResult(intent="off_topic", reply=natural)
+
+    agent = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        classify=classify_natural,
+    )
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="¿Va a llover hoy?")
+    assert [part async for part in agent.llm_node(ctx, [], ModelSettings())] == [natural]
+
+    async def classify_unsafe(_turn: TurnContext) -> IntentResult:
+        return IntentResult(intent="off_topic", reply="Hoy hace 22 grados, pero consulta tus PDFs.")
+
+    agent_unsafe = DocumentVoiceAgent(
+        CallClaim(identity="visitor", mode=StudyMode.ASK, language=Language.ES),
+        retrieve,
+        send,
+        classify=classify_unsafe,
+    )
+    output = [part async for part in agent_unsafe.llm_node(ctx, [], ModelSettings())]
+    assert len(output) == 1 and output[0].startswith("Puedo ayudarte")
 
 
 @pytest.mark.asyncio

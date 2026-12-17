@@ -595,7 +595,7 @@ class DocumentVoiceAgent(Agent):
             reply = self._conversation_reply(interaction)
             if (
                 plan.reply.strip()
-                and interaction in {"audio", "greeting", "thanks", "farewell", "ack"}
+                and interaction in {"audio", "greeting", "thanks", "farewell", "ack", "off_topic"}
                 and not _INVALID_SPEECH.search(plan.reply)
                 and not re.search(r"\d", plan.reply)
             ):
