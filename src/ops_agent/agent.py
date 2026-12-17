@@ -142,8 +142,11 @@ def _build_session[TUserdata](
         tts=elevenlabs.TTS(
             voice_id=voice.voice_id,
             model=voice.model,
+            encoding="pcm_24000",
             language=voice.tts_language or NOT_GIVEN,
             api_key=settings.elevenlabs_api_key.get_secret_value(),
+            auto_mode=False,
+            chunk_length_schedule=[50, 120, 180, 240],
             apply_text_normalization="on" if normalize_es else "off",
             # Las citas se asocian al texto original, no a las cifras verbalizadas.
             preferred_alignment="original" if normalize_es else NOT_GIVEN,
@@ -152,7 +155,7 @@ def _build_session[TUserdata](
         turn_handling=TurnHandlingOptions(
             turn_detection="vad",
             endpointing={"min_delay": 0.3},
-            interruption={"mode": "vad"},
+            interruption={"mode": "vad", "min_words": 1},
             preemptive_generation={"enabled": not document},
         ),
     )
