@@ -7,6 +7,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -186,6 +187,57 @@ async def _public_demo(request: Request, call: CallRequest | None = None) -> JSO
     if "retry-after" in response.headers:
         result.headers["Retry-After"] = response.headers["retry-after"]
     return result
+
+
+async def _linked_preview(request: Request, path: str) -> JSONResponse:
+    # Solo rutas de la interfaz. Nunca reenviar cookies, query, credenciales de Vercel o cron.
+    method = request.method
+    routes = {
+        "config": {"GET"},
+        "sample": {"GET"},
+        "calls": {"POST"},
+        "workspace": {"DELETE"},
+        "documents": {"GET", "POST"},
+    }
+    allowed = routes.get(path, set())
+    match = re.fullmatch(r"documents/([a-f0-9-]{36})(?:/(complete|retry|file))?", path)
+    if match:
+        try:
+            UUID(match[1])
+        except ValueError:
+            return _response({}, 404)
+        allowed = {None: {"GET", "DELETE"}, "file": {"GET"}}.get(match[2], {"POST"})
+    if method not in allowed:
+        return _response({}, 404)
+    headers = {}
+    auth = request.headers.get("authorization", "")
+    if path not in {"config", "sample"} and auth.startswith("Bearer "):
+        headers["Authorization"] = auth
+    content = b""
+    if method == "POST" and path in {"calls", "documents"}:
+        content = await _body(request, "application/json", _MAX_JSON)
+        headers["Content-Type"] = "application/json"
+    outgoing = httpx.Request(
+        method, f"https://logistics-voice-agent.vercel.app/api/{path}",
+        headers=headers, content=content,
+    )
+    try:
+        response = await request.app.state.http_client.send(outgoing, follow_redirects=False)
+        body = response.json()
+        if response.is_redirect or not isinstance(body, dict):
+            raise ValueError
+    except (httpx.HTTPError, ValueError) as exc:
+        raise DocumentError("provider_unavailable", "Servicio no disponible.", 503) from exc
+    if path == "config":
+        body["linked_preview"] = True
+    result = _response(body, response.status_code)
+    if "retry-after" in response.headers:
+        result.headers["Retry-After"] = response.headers["retry-after"]
+    return result
+
+
+if os.getenv("VERCEL_ENV") == "preview" and os.getenv("DOCUMENT_LINKED_PREVIEW") == "1":
+    app.add_api_route("/api/{path:path}", _linked_preview, methods=["GET", "POST", "DELETE"])
 
 
 @app.get("/api/config")

@@ -1,5 +1,11 @@
 # Entrega local del MVP
 
+## 17 de diciembre de 2026 · Preview de desarrollo
+
+La Preview anterior tenía voz y biblioteca desactivadas por falta de configuración. Vercel tiene ahora `DOCUMENT_LINKED_PREVIEW=1` para las nuevas Previews de `codex/mvp-documental`. La interfaz usa la API pública de producción y avisa del consumo de cuota y almacenamiento reales. La sesión privada depende del dominio. Conviene conservar el enlace estable de la rama y usar PDF ficticios. El servidor de producción puede agrupar varias reservas bajo la IP de salida de la Preview.
+
+Verificación previa al push con 173 pruebas offline, Ruff, mypy y sintaxis JS correctos. En Edge a 375 y 1366 px, con servicios simulados como desactivados, ambos espacios muestran el panel de error sin controles de llamada ni desbordamiento horizontal. Logística conserva los enlaces a las guías disponibles.
+
 Rama `codex/mvp-documental`. Seguir [PLAN.md](PLAN.md). Las notas de los bloques iniciales describen las condiciones de aquella ejecución.
 
 ## 17 de diciembre de 2026 · Producción

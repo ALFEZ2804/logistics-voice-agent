@@ -26,6 +26,8 @@ El lanzador escucha en loopback y habilita solo los tres PDF de ejemplo. `sample
 
 Gotchas de entorno (aprendidos en la recuperación de 2026-12-11):
 
+- Vercel tiene `DOCUMENT_LINKED_PREVIEW=1` solo en Preview para `codex/mvp-documental`. Esas Previews usan la API pública de producción para ambos espacios, con cuota real y almacenamiento real. El navegador mantiene una sesión anónima por origen. Usar material ficticio. No configurar esta variable para otras ramas ni PR externos. Para volver al aislamiento, quita la variable y redespliega. Las URL inmutables anteriores mantienen su configuración.
+
 - En local solo debe quedar un servidor web (el puerto que elijas, normalmente 8010). Servidores viejos en otros puertos sirven código anterior y simulan una caída que no existe; ciérralos antes de depurar.
 - El enlace `.vercel` del repo debe apuntar al proyecto `rag-voice-agent`; enlazar el proyecto antiguo despliega en el sitio equivocado sin error visible.
 - Cambiar variables de entorno en Vercel no surte efecto hasta redesplegar: el despliegue captura la configuración al construirse.

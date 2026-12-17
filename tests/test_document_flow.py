@@ -76,6 +76,43 @@ async def test_cleanup_auth(client: httpx.AsyncClient, monkeypatch: pytest.Monke
     assert store.remove.await_count == 101
 
 
+async def test_linked_preview_only_relays_workspace_requests() -> None:
+    from fastapi import FastAPI
+
+    from ops_agent.web.server import _linked_preview
+
+    preview = FastAPI()
+    preview.add_api_route("/api/{path:path}", _linked_preview, methods=["GET", "POST", "DELETE"])
+    seen = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "logistics-voice-agent.vercel.app"
+        assert not request.url.query
+        assert "cookie" not in request.headers and "x-vercel-id" not in request.headers
+        seen.append((request.method, request.url.path, request.headers.get("authorization")))
+        return httpx.Response(200, json={"library_available": True})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as remote,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=preview), base_url="http://test"
+        ) as web,
+    ):
+        preview.state.http_client = remote
+        web.headers.update({"Authorization": "Bearer test", "Cookie": "a=b", "X-Vercel-Id": "x"})
+        assert (await web.get("/api/config?q=test")).json()["linked_preview"]
+        assert (await web.post("/api/calls", json={"source": "library"})).status_code == 200
+        assert (await web.get("/api/documents")).status_code == 200
+        assert (await web.get("/api/maintenance")).status_code == 404
+        assert (await web.delete("/api/documents/not-a-uuid")).status_code == 404
+        assert (await web.post("/api/sample")).status_code == 404
+    assert seen == [
+        ("GET", "/api/config", None),
+        ("POST", "/api/calls", "Bearer test"),
+        ("GET", "/api/documents", "Bearer test"),
+    ]
+
+
 def test_document_chunks_keep_pages_and_overlap() -> None:
     chunks = chunk_document(
         [DocumentPage(page=1, text="alpha " * 400), DocumentPage(page=2, text="beta")]

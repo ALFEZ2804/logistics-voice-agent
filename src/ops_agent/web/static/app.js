@@ -132,6 +132,8 @@ function markSourceTab(source) {
 }
 
 function setSource(source) {
+  $("workspaceIssue").hidden = true;
+  $("linkedNote").hidden = !state.configuration?.linked_preview;
   $("callSummary").hidden = true;
   status("callError", "");
   if (source !== "library") {
@@ -182,6 +184,37 @@ $("backToAgents").onclick = () => {
   status("status", "");
 };
 
+function showIssue(source, permanent) {
+  setSource(source);
+  const sample = source === "sample";
+  $("workspaceIssue").hidden = false;
+  const guides = $("issueGuides");
+  guides.hidden = !sample || $("sampleFoot").hidden;
+  guides.replaceChildren(...(guides.hidden ? [] :
+    Array.from($("sampleFoot").children, link => link.cloneNode(true))));
+  $("issueLabel").textContent = permanent ? "SERVICE NOT CONNECTED" : "CONNECTION INTERRUPTED";
+  $("issueTitle").textContent = permanent
+    ? sample ? "Voice is off in this environment" : "Private storage is not connected"
+    : sample ? "We couldn’t load the logistics guides" : "We couldn’t open your library";
+  $("issueDetail").textContent = permanent
+    ? sample ? "Open the live app and choose Logistics Demo to start a conversation."
+      : "Open the live app and choose Create your own agent to upload a PDF. Each site has its own anonymous session."
+    : "Check your connection and try again. Your microphone is off.";
+  $("retryWorkspace").hidden = permanent;
+  $("mobileCallBar").hidden = true;
+  document.body.classList.remove("has-call-target");
+  $("issueTitle").focus();
+}
+
+$("retryWorkspace").onclick = () => {
+  state.configuration = null;
+  if (state.source === "sample") return openSample();
+  return busy($("retryWorkspace"), async () => {
+    try { await openLibrary(); }
+    catch { if (state.source === "library") showIssue("library", false); }
+  });
+};
+
 /* ---------------- Sample ---------------- */
 
 async function openSample() {
@@ -193,7 +226,6 @@ async function openSample() {
   state.sampleErrorCode = null;
   $("sampleFoot").hidden = true;
   $("suggestions").replaceChildren();
-  $("retrySample").hidden = true;
   setSource("sample");
   $("optionsIntro").textContent = "Choose a language while we check the three logistics guides.";
   status("sampleStatus", "Checking sources…");
@@ -232,23 +264,22 @@ async function openSample() {
     }));
     status("sampleStatus", "");
     $("optionsIntro").textContent = "Ask about deliveries, damaged parcels or returns.";
-    const disabled = state.configuration.sample_calls_error_code === "calls_disabled";
-    if (disabled) {
-      state.sampleErrorCode = "calls_disabled";
-      $("optionsIntro").textContent = "Browse the PDF guides here. Voice is disabled in this environment.";
+    $("linkedNote").hidden = !state.configuration.linked_preview;
+    if (!state.configuration.sample_calls_enabled || !state.sampleAvailable) {
+      state.sampleRequest = null;
+      showIssue("sample", ["calls_disabled", "library_unavailable"].includes(state.configuration.sample_calls_error_code));
+      return;
     }
-    $("retrySample").hidden = disabled || (state.sampleAvailable && state.configuration.sample_calls_enabled);
   } catch (error) {
     if (controller.signal.aborted || state.source !== "sample") return;
-    state.sampleErrorCode = "call_unavailable";
-    status("sampleStatus", userError(error).message, true);
-    $("retrySample").hidden = false;
+    state.sampleRequest = null;
+    showIssue("sample", false);
+    return;
   }
   state.sampleRequest = null;
   updateCallButton();
 }
 $("sampleBtn").onclick = openSample;
-$("retrySample").onclick = () => { state.configuration = null; return openSample(); };
 
 /* ---------------- Library + auth ---------------- */
 
@@ -271,16 +302,7 @@ async function openLibrary() {
   }
   if (!config.library_available) {
     resetLibrary();
-    state.library = { owner: "unavailable", abort: new AbortController() };
-    setSource("library");
-    $("addDocumentBtn").hidden = true;
-    $("upload").hidden = true;
-    $("uploadsOff").hidden = true;
-    renderError({
-      code: "library_unavailable",
-      message: API_MESSAGES.library_unavailable,
-      retryable: false,
-    });
+    showIssue("library", true);
     return;
   }
   if (config.supabase_url && config.supabase_publishable_key && !state.supabase) {
@@ -337,7 +359,7 @@ async function openLibrary() {
 
 $("libraryBtn").onclick = () => busy($("libraryBtn"), async () => {
   try { await openLibrary(); }
-  catch (error) { status("agentSelectionStatus", userError(error).message, true); }
+  catch { if (state.libraryRequest) showIssue("library", false); }
 });
 
 $("login").onsubmit = (event) => {
@@ -376,6 +398,7 @@ function resetLibrary() {
 }
 
 function showLibraryLogin() {
+  $("workspaceIssue").hidden = true;
   state.source = null;
   $("agentSelection").hidden = true;
   $("workspace").hidden = false;
@@ -491,7 +514,7 @@ function updateCallButton() {
   $("mobileCallLabel").textContent = state.source === "sample"
     ? state.sampleAvailable ? "DEMO · 3 SOURCES" : "DEMO · SOURCES NOT READY"
     : `${selection.length} DOCUMENT${selection.length === 1 ? "" : "S"} SELECTED`;
-  const showMobile = !!state.source && !state.call;
+  const showMobile = !!state.source && !!callsEnabled && !state.call && $("workspaceIssue").hidden;
   $("mobileCallBar").hidden = !showMobile;
   document.body.classList.toggle("has-call-target", showMobile);
 }
