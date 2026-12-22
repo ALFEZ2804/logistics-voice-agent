@@ -279,11 +279,15 @@ async def test_build_session_uses_smooth_consistent_voice_options(
         assert es_opts.preferred_alignment == "original"
         assert es_opts.enable_logging is False
 
+        endpointing = es_session.options.endpointing
+        assert endpointing["min_delay"] == 0.65
+
         interruption = es_session.options.interruption
         assert interruption["mode"] == "vad"
-        assert interruption["min_words"] == 1
-        assert interruption["min_duration"] == 0.65
-        assert interruption["false_interruption_timeout"] == 1.0
+        assert interruption["min_words"] == 2
+        assert interruption["min_duration"] == 0.75
+        assert interruption["false_interruption_timeout"] is None
+        assert interruption["resume_false_interruption"] is False
 
         assert isinstance(en_session.tts, elevenlabs.TTS)
         en_opts = en_session.tts._opts

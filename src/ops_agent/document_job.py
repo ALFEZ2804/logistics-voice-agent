@@ -40,6 +40,17 @@ class Dispatch(BaseModel):
     call_id: UUID
 
 
+def _build_audio_input(livekit_url: str | None) -> room_io.AudioInputOptions:
+    """Activa Krisp BVC en LiveKit Cloud si el extra `voice` está instalado."""
+    if not livekit_url or ".livekit.cloud" not in livekit_url:
+        return room_io.AudioInputOptions()
+    try:
+        from livekit.plugins import noise_cancellation
+    except ImportError:
+        return room_io.AudioInputOptions()
+    return room_io.AudioInputOptions(noise_cancellation=noise_cancellation.BVC())
+
+
 def _attach_transcript_synchronizer(
     session: AgentSession[None],
 ) -> TranscriptSynchronizer | None:
@@ -279,6 +290,7 @@ async def run_document_job(
         record=False,
         room_options=room_io.RoomOptions(
             participant_identity=claim.identity,
+            audio_input=_build_audio_input(config.livekit_url),
             text_input=False,
             text_output=False,
             close_on_disconnect=True,

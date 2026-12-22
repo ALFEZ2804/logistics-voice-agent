@@ -29,6 +29,13 @@ dependencies = [
     "pypdf>=5.0,<7",
 ]
 
+[project.optional-dependencies]
+# Modelos nativos de cancelación de ruido solo para el worker de voz (Dockerfile),
+# fuera de las dependencias compartidas con la Python Function de Vercel.
+voice = [
+    "livekit-plugins-noise-cancellation~=0.3",
+]
+
 [project.scripts]
 ops-agent = "ops_agent.agent:main"
 ops-agent-ingest = "ops_agent.ingestion:main"

@@ -34,6 +34,7 @@ from livekit.plugins import anthropic, deepgram, elevenlabs
 
 from .config import DEFAULT_LIVEKIT_AGENT_NAME, LiveKitSettings, Settings
 from .deps import AgentDeps
+from .document_job import run_document_job
 from .logging import configure_logging, get_logger
 from .models import Language
 from .observability import MetricsReporter
@@ -166,12 +167,16 @@ def _build_session[TUserdata](
         ),
         turn_handling=TurnHandlingOptions(
             turn_detection="vad",
-            endpointing={"min_delay": 0.3},
+            # 0.65 s evita cortar preguntas de varios incisos en pausas breves al respirar.
+            endpointing={"min_delay": 0.65},
+            # Exigir >= 2 palabras y 0.75 s evita que el eco residual de altavoces o un ruido
+            # breve pause el audio (sin resume_false_interruption no hay microcortes de 1 s).
             interruption={
                 "mode": "vad",
-                "min_duration": 0.65,
-                "min_words": 1,
-                "false_interruption_timeout": 1.0,
+                "min_duration": 0.75,
+                "min_words": 2,
+                "false_interruption_timeout": None,
+                "resume_false_interruption": False,
             },
             preemptive_generation={"enabled": not document},
         ),
@@ -190,8 +195,6 @@ async def entrypoint(ctx: JobContext) -> None:
         or ctx.room.name.startswith("web-doc-")
         or ctx.room.name.startswith("web-docs-")
     ):
-        from .document_job import run_document_job
-
         configure_logging(json_logs=True, level=settings.log_level, documents=True)
         await run_document_job(
             ctx,

@@ -22,7 +22,7 @@ COPY --chown=appuser:appuser src ./src
 COPY --chown=appuser:appuser data ./data
 USER appuser
 ENV PYTHONUNBUFFERED=1
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra voice
 
 # LiveKit Cloud requires a fixed command that starts the worker directly.
 CMD ["uv", "run", "--no-sync", "ops-agent", "start"]

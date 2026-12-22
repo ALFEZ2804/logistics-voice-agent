@@ -1189,11 +1189,17 @@ $("callBtn").onfocus = () => loadLiveKit().catch(() => {});
 $("mobileCall").onpointerenter = () => loadLiveKit().catch(() => {});
 
 const AGENT_STATE = "lk.agent.state";
+const COLD_START_DELAY_MS = 4_000;
 const CALL_STATES = {
   permission: ["MICROPHONE PERMISSION", "", "Allow access in the browser prompt."],
   connecting: ["CONNECTING…", "", "Opening the voice room."],
   reconnecting: ["RECONNECTING…", "", "Trying to recover the connection."],
   waiting: ["WAITING FOR AGENT…", "", "The agent is joining the room."],
+  waking: [
+    "WAKING UP AGENT…",
+    "is-waking",
+    "This portfolio demo scales to zero when idle to save hosting costs. First cold start can take 10–20 seconds.",
+  ],
   connected: ["AGENT CONNECTED", "is-live", "Preparing the conversation."],
   listening: ["AGENT LISTENING", "is-listening", "Ask your question."],
   thinking: ["AGENT THINKING", "is-thinking", "Preparing the answer."],
@@ -1206,7 +1212,8 @@ function renderCallState(call) {
   const agentState = call.agent?.attributes[AGENT_STATE];
   const phase = call.connection !== "connected" ? call.connection
     : ["listening", "thinking", "speaking"].includes(agentState) ? agentState
-      : call.agent ? "connected" : "waiting";
+      : call.agent ? "connected"
+        : call.coldStart ? "waking" : "waiting";
   const [label, modifier, hint] = CALL_STATES[phase];
   const element = $("callState");
   if (element.textContent !== label) element.textContent = label;
@@ -1366,10 +1373,24 @@ function wireCall(call, { RoomEvent, Track }) {
   const syncAgent = () => {
     if (state.call !== call) return;
     call.agent = [...room.remoteParticipants.values()].find((participant) => participant.isAgent);
+    if (call.agent) call.agentSeen = true;
     const audio = call.agent && [...call.agent.audioTrackPublications.values()]
       .map((publication) => publication.track).find((track) => track?.kind === Track.Kind.Audio);
     setRemoteTrack(call, audio ?? null);
     const ready = ["listening", "thinking", "speaking"].includes(call.agent?.attributes[AGENT_STATE]);
+    if (call.agent || ready || audio) {
+      clearTimeout(call.coldStartTimer);
+      call.coldStartTimer = null;
+      call.coldStart = false;
+    } else if (call.connection === "connected" && !call.agentSeen && !call.coldStart && !call.coldStartTimer) {
+      call.coldStartTimer = setTimeout(() => {
+        call.coldStartTimer = null;
+        if (state.call === call && call.connection === "connected" && !call.agent) {
+          call.coldStart = true;
+          renderCallState(call);
+        }
+      }, COLD_START_DELAY_MS);
+    }
     if (ready || audio) {
       clearTimeout(call.agentTimer);
       call.agentTimer = null;
@@ -1390,6 +1411,9 @@ function wireCall(call, { RoomEvent, Track }) {
   const reconnecting = () => {
     if (state.call !== call || call.connection === "reconnecting") return;
     call.connection = "reconnecting";
+    clearTimeout(call.coldStartTimer);
+    call.coldStartTimer = null;
+    call.coldStart = false;
     clearTimeout(call.agentTimer);
     call.agentTimer = null;
     call.reconnectTimer = setTimeout(() => {
@@ -1481,15 +1505,19 @@ async function startCall(event) {
       return;
     }
     startViz(call);
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    const livekit = await loadLiveKit();
+    if (state.call !== call) return;
+    const localTrack = await livekit.createLocalAudioTrack({
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
     });
     if (state.call !== call) {
-      stream.getTracks().forEach((track) => track.stop());
+      localTrack.stop();
       return;
     }
-    call.stream = stream;
-    call.mic = stream.getAudioTracks()[0];
+    call.localTrack = localTrack;
+    call.mic = localTrack.mediaStreamTrack;
     if (!call.mic || call.mic.readyState === "ended") throw new Error("No microphone is available.");
     call.mic.addEventListener("ended", () => {
       if (state.call === call) void endCall("Microphone access was lost.", true);
@@ -1498,8 +1526,6 @@ async function startCall(event) {
     call.connection = "connecting";
     renderCallState(call);
 
-    const livekit = await loadLiveKit();
-    if (state.call !== call) return;
     const payload = await request("/api/calls", {
       method: "POST",
       library,
@@ -1507,7 +1533,11 @@ async function startCall(event) {
       json: { source, document_ids: ids, mode: "ask", language: state.language },
     });
     if (state.call !== call) return;
-    const room = new livekit.Room({ adaptiveStream: true, dynacast: true });
+    const room = new livekit.Room({
+      adaptiveStream: true,
+      dynacast: true,
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
     call.room = room;
     wireCall(call, livekit);
     await room.startAudio().catch((error) => console.warn("No se pudo iniciar el audio del navegador.", error));
@@ -1519,7 +1549,7 @@ async function startCall(event) {
       await room.disconnect();
       return;
     }
-    call.micPublication = await room.localParticipant.publishTrack(call.mic, {
+    call.micPublication = await room.localParticipant.publishTrack(localTrack, {
       source: livekit.Track.Source.Microphone,
     });
     if (state.call !== call) return;
@@ -1556,6 +1586,7 @@ async function endCall(note = "Conversation ended.", error = false) {
   call.abort.abort();
   clearTimeout(call.timer);
   clearTimeout(call.setupTimer);
+  clearTimeout(call.coldStartTimer);
   clearTimeout(call.agentTimer);
   clearTimeout(call.reconnectTimer);
   clearInterval(call.tick);
@@ -1565,6 +1596,7 @@ async function endCall(note = "Conversation ended.", error = false) {
     setVizTrack(call, "user", null);
     void call.viz.audio?.close().catch((audioError) => console.warn("No se pudo cerrar el medidor.", audioError));
   }
+  call.localTrack?.stop();
   call.stream?.getTracks().forEach((track) => track.stop());
   $("callPanel").hidden = true;
   for (const element of callBackground) element.inert = false;
