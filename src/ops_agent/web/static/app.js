@@ -1254,38 +1254,11 @@ function openCall(call) {
   renderCallState(call);
 }
 
-function setVizTrack(call, side, track) {
-  const viz = call.viz;
-  if (!viz) return;
-  viz.inputs[side]?.source.disconnect();
-  viz.inputs[side] = null;
-  if (!track || !viz.audio) return;
-  try {
-    const source = viz.audio.createMediaStreamSource(new MediaStream([track]));
-    const analyser = viz.audio.createAnalyser();
-    analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.75;
-    source.connect(analyser);
-    viz.inputs[side] = { source, analyser, bins: new Uint8Array(analyser.frequencyBinCount) };
-  } catch (error) {
-    console.warn("El medidor usará los niveles de LiveKit.", error);
-  }
-}
-
 function startViz(call) {
   const canvas = $("viz");
   const context = canvas.getContext("2d");
-  const AudioContext = window.AudioContext || window.webkitAudioContext;
-  const viz = { inputs: {}, audio: null, frame: 0 };
+  const viz = { smooth: { user: 0, agent: 0 }, frame: 0 };
   call.viz = viz;
-  try {
-    if (AudioContext) {
-      viz.audio = new AudioContext();
-      void viz.audio.resume().catch((error) => console.warn("No se pudo iniciar el medidor de audio.", error));
-    }
-  } catch (error) {
-    console.warn("El medidor usará los niveles de LiveKit.", error);
-  }
 
   const sides = [
     { side: "user", legend: $("userVoice"), colors: ["#258c77", "#b4f7de"] },
@@ -1316,14 +1289,12 @@ function startViz(call) {
         ? !!call.micPublication && !muted && call.mic.enabled
         : !!call.remoteTrack && !call.remoteTrack.isMuted && call.room.canPlaybackAudio);
       const participant = local ? call.room?.localParticipant : call.agent;
-      const input = available && viz.audio?.state === "running" ? viz.inputs[side] : null;
-      input?.analyser.getByteFrequencyData(input.bins);
       const audioLevel = available ? participant?.audioLevel ?? 0 : 0;
-      const active = audioLevel > 0.015 || !!input?.bins.some((value) => value > 48);
+      const active = audioLevel > 0.015;
       if (local && active) {
         call.lastVoiceAt = performance.now();
         call.audioStarted = false;
-      } else if (!local && active && input && !call.audioStarted && call.lastVoiceAt) {
+      } else if (!local && active && !call.audioStarted && call.lastVoiceAt) {
         call.audioStarted = true;
         // Estimación local de actividad de audio. No registra texto ni audio.
         performance.measure("voice-response", { start: call.lastVoiceAt, end: performance.now() });
@@ -1338,12 +1309,14 @@ function startViz(call) {
       gradient.addColorStop(0, colors[0]);
       gradient.addColorStop(1, colors[1]);
       context.fillStyle = gradient;
-      const step = input ? Math.floor(input.bins.length / bars) : 0;
+      const target = available ? Math.min(1, Math.pow(audioLevel, 0.75) * 1.35) : 0;
+      const prev = viz.smooth[side] ?? 0;
+      const smooth = prev + (target - prev) * (target > prev ? 0.38 : 0.16);
+      viz.smooth[side] = smooth < 0.004 ? 0 : smooth;
       for (let index = 0; index < bars; index += 1) {
-        let sum = 0;
-        for (let bin = 0; bin < step; bin += 1) sum += input.bins[index * step + bin];
-        const level = input ? sum / step / 255 : audioLevel;
-        const barHeight = Math.max(2, Math.pow(level, 1.45) * height * 0.92);
+        const envelope = 0.25 + 0.75 * Math.sin(Math.PI * (index + 0.5) / bars);
+        const level = viz.smooth[side] * envelope;
+        const barHeight = Math.max(2, Math.pow(level, 1.2) * height * 0.9);
         const x = (local ? 0 : half) + gap + index * (barWidth + gap);
         context.beginPath();
         if (context.roundRect) context.roundRect(x, height - barHeight, barWidth, barHeight, barWidth / 2);
@@ -1365,7 +1338,6 @@ function setRemoteTrack(call, track) {
     audio.pause();
     audio.srcObject = null;
   }
-  setVizTrack(call, "agent", track?.mediaStreamTrack);
 }
 
 function wireCall(call, { RoomEvent, Track }) {
@@ -1522,7 +1494,6 @@ async function startCall(event) {
     call.mic.addEventListener("ended", () => {
       if (state.call === call) void endCall("Microphone access was lost.", true);
     }, { once: true });
-    setVizTrack(call, "user", call.mic);
     call.connection = "connecting";
     renderCallState(call);
 
@@ -1593,8 +1564,6 @@ async function endCall(note = "Conversation ended.", error = false) {
   setRemoteTrack(call, null);
   if (call.viz) {
     cancelAnimationFrame(call.viz.frame);
-    setVizTrack(call, "user", null);
-    void call.viz.audio?.close().catch((audioError) => console.warn("No se pudo cerrar el medidor.", audioError));
   }
   call.localTrack?.stop();
   call.stream?.getTracks().forEach((track) => track.stop());
