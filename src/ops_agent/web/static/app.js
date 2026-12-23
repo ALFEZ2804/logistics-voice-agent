@@ -1479,39 +1479,18 @@ async function startCall(event) {
     startViz(call);
     const livekit = await loadLiveKit();
     if (state.call !== call) return;
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: "remote-only",
-          echoCancellationType: "browser",
-          noiseSuppression: false,
-          autoGainControl: false,
-          sampleRate: 48000,
-        },
-      });
-    } catch (constraintError) {
-      if (["NotAllowedError", "NotFoundError", "NotReadableError", "SecurityError"].includes(constraintError?.name)) {
-        throw constraintError;
-      }
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
-    }
+    const localTrack = await livekit.createLocalAudioTrack({
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    });
     if (state.call !== call) {
-      stream.getTracks().forEach((track) => track.stop());
+      localTrack.stop();
       return;
     }
-    call.stream = stream;
-    const rawMic = stream.getAudioTracks()[0];
-    if (!rawMic || rawMic.readyState === "ended") throw new Error("No microphone is available.");
-    const localTrack = new livekit.LocalAudioTrack(rawMic, undefined, false);
     call.localTrack = localTrack;
-    call.mic = rawMic;
+    call.mic = localTrack.mediaStreamTrack;
+    if (!call.mic || call.mic.readyState === "ended") throw new Error("No microphone is available.");
     call.mic.addEventListener("ended", () => {
       if (state.call === call) void endCall("Microphone access was lost.", true);
     }, { once: true });
@@ -1528,7 +1507,7 @@ async function startCall(event) {
     const room = new livekit.Room({
       adaptiveStream: true,
       dynacast: true,
-      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
     call.room = room;
     wireCall(call, livekit);
