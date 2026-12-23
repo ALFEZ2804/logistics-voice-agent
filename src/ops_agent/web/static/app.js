@@ -1481,8 +1481,8 @@ async function startCall(event) {
     if (state.call !== call) return;
     const localTrack = await livekit.createLocalAudioTrack({
       echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
+      noiseSuppression: false,
+      autoGainControl: false,
     });
     if (state.call !== call) {
       localTrack.stop();
@@ -1507,7 +1507,7 @@ async function startCall(event) {
     const room = new livekit.Room({
       adaptiveStream: true,
       dynacast: true,
-      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
     });
     call.room = room;
     wireCall(call, livekit);
