@@ -1479,18 +1479,39 @@ async function startCall(event) {
     startViz(call);
     const livekit = await loadLiveKit();
     if (state.call !== call) return;
-    const localTrack = await livekit.createLocalAudioTrack({
-      echoCancellation: true,
-      noiseSuppression: false,
-      autoGainControl: false,
-    });
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: "remote-only",
+          echoCancellationType: "browser",
+          noiseSuppression: false,
+          autoGainControl: false,
+          sampleRate: 48000,
+        },
+      });
+    } catch (constraintError) {
+      if (["NotAllowedError", "NotFoundError", "NotReadableError", "SecurityError"].includes(constraintError?.name)) {
+        throw constraintError;
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+    }
     if (state.call !== call) {
-      localTrack.stop();
+      stream.getTracks().forEach((track) => track.stop());
       return;
     }
+    call.stream = stream;
+    const rawMic = stream.getAudioTracks()[0];
+    if (!rawMic || rawMic.readyState === "ended") throw new Error("No microphone is available.");
+    const localTrack = new livekit.LocalAudioTrack(rawMic, undefined, false);
     call.localTrack = localTrack;
-    call.mic = localTrack.mediaStreamTrack;
-    if (!call.mic || call.mic.readyState === "ended") throw new Error("No microphone is available.");
+    call.mic = rawMic;
     call.mic.addEventListener("ended", () => {
       if (state.call === call) void endCall("Microphone access was lost.", true);
     }, { once: true });
