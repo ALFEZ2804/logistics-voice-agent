@@ -55,16 +55,6 @@ button { color: inherit; }
 
 [hidden] { display: none !important; }
 
-.grain {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  pointer-events: none;
-  opacity: 0;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
-}
-
 /* ---------- Topbar ---------- */
 
 .topbar {
@@ -78,7 +68,6 @@ button { color: inherit; }
   padding: 14px clamp(16px, 4vw, 56px);
   border-bottom: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(16px);
 }
 
 .wordmark {
@@ -129,7 +118,6 @@ button { color: inherit; }
   border-radius: 50%;
   background: var(--live);
   box-shadow: 0 0 0 4px rgba(55, 230, 164, 0.1);
-  animation: breathe 2.4s ease-in-out infinite;
 }
 
 /* ---------- Shell + hero ---------- */
@@ -939,7 +927,8 @@ select:focus-visible,
 .call-btn__wave i:nth-child(4) { height: 12px; animation-delay: 0.3s; }
 .call-btn__wave i:nth-child(5) { height: 6px; animation-delay: 0.4s; }
 
-.call-btn:disabled .call-btn__wave i { animation-play-state: paused; }
+.call-btn:disabled .call-btn__wave i,
+body.is-calling .call-btn__wave i { animation: none; }
 
 .call-btn__label { flex: 1; }
 
@@ -1000,8 +989,7 @@ select:focus-visible,
   display: grid;
   place-items: center;
   padding: clamp(10px, 3vw, 32px);
-  background: rgba(4, 5, 7, 0.82);
-  backdrop-filter: blur(12px);
+  background: rgba(4, 5, 7, 0.88);
   animation: fadeIn 0.18s ease-out;
 }
 
@@ -1016,7 +1004,6 @@ select:focus-visible,
   background:
     radial-gradient(circle at 50% -10%, rgba(255, 107, 26, 0.16), transparent 50%),
     var(--bg-2);
-  box-shadow: 0 40px 120px rgba(0, 0, 0, 0.6);
   scrollbar-color: var(--line-2) transparent;
 }
 
@@ -1218,8 +1205,7 @@ select:focus-visible,
   margin-top: 18px;
   padding: 16px 22px calc(16px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
-  background: rgba(14, 16, 20, 0.94);
-  backdrop-filter: blur(10px);
+  background: rgba(14, 16, 20, 0.96);
 }
 
 #agentAudio { display: none; }
@@ -1229,11 +1215,6 @@ select:focus-visible,
 @keyframes wave {
   0%, 100% { transform: scaleY(0.45); }
   50% { transform: scaleY(1); }
-}
-
-@keyframes breathe {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
 }
 
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -1267,8 +1248,7 @@ select:focus-visible,
     gap: 12px;
     padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);
-    background: rgba(10, 11, 13, 0.94);
-    backdrop-filter: blur(14px);
+    background: rgba(10, 11, 13, 0.96);
   }
   body.has-call-target { padding-bottom: 76px; }
 }
@@ -1448,7 +1428,7 @@ select:focus-visible,
 }
 .voice-intro p { max-width: 48ch; margin: 0; color: var(--ink-dim); font-size: 14px; line-height: 1.5; }
 
-.call__panel { background: #fff; box-shadow: 0 30px 100px rgba(0, 0, 0, 0.2); }
+.call__panel { background: #fff; }
 .call__panel::before { background: var(--amber); }
 .call__actions { background: rgba(255, 255, 255, 0.97); }
 .viz-frame { background: #f7f9ff; }
@@ -1508,7 +1488,7 @@ body {
 .topbar {
   padding: 18px clamp(18px, 4vw, 56px);
   border-color: var(--line);
-  background: rgba(16, 16, 16, 0.88);
+  background: rgba(16, 16, 16, 0.96);
 }
 
 .wordmark { color: var(--ink); font-size: 15px; letter-spacing: 0.015em; }
@@ -1603,7 +1583,7 @@ body {
 .footer { border-color: var(--line); }
 .footer a { color: var(--ink-dim); border-color: var(--line-2); }
 
-.call__panel { border-color: var(--line-2); background: var(--bg-2); box-shadow: 0 40px 120px rgba(0, 0, 0, 0.7); }
+.call__panel { border-color: var(--line-2); background: var(--bg-2); }
 .call__actions { border-color: var(--line); background: rgba(21, 21, 21, 0.96); }
 .viz-frame { border-color: var(--line); background: #111; }
 .mobile-call { border-color: var(--line); background: rgba(16, 16, 16, 0.96); }

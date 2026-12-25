@@ -1208,6 +1208,11 @@ const CALL_STATES = {
 
 const callBackground = document.querySelectorAll("[data-call-background]");
 
+const AUDIO_BLOCKED_ERROR = "Your browser blocked audio. Select Enable audio to try again.";
+
+const canPlayAudio = (call) => Boolean(call.room?.canPlaybackAudio)
+  && (!call.audioContext || call.audioContext.state === "running");
+
 function renderCallState(call) {
   const agentState = call.agent?.attributes[AGENT_STATE];
   const phase = call.connection !== "connected" ? call.connection
@@ -1220,7 +1225,8 @@ function renderCallState(call) {
   element.className = `call__state mono ${modifier}`.trim();
   element.dataset.state = phase;
   $("liveDot").hidden = call.connection !== "connected" || !call.agent;
-  const playbackBlocked = call.connection === "connected" && !!call.remoteTrack && !call.room.canPlaybackAudio;
+  if (canPlayAudio(call) && call.mediaError === AUDIO_BLOCKED_ERROR) call.mediaError = "";
+  const playbackBlocked = call.connection === "connected" && !!call.remoteTrack && !canPlayAudio(call);
   if (!playbackBlocked && document.activeElement === $("enableAudio")) $("hangupTop").focus();
   $("enableAudio").hidden = !playbackBlocked;
   $("callNote").textContent = call.mediaError || (playbackBlocked
@@ -1287,7 +1293,7 @@ function startViz(call) {
       const muted = !!call.micPublication?.isMuted;
       const available = call.connection === "connected" && (local
         ? !!call.micPublication && !muted && call.mic.enabled
-        : !!call.remoteTrack && !call.remoteTrack.isMuted && call.room.canPlaybackAudio);
+        : !!call.remoteTrack && !call.remoteTrack.isMuted && canPlayAudio(call));
       const participant = local ? call.room?.localParticipant : call.agent;
       const audioLevel = available ? participant?.audioLevel ?? 0 : 0;
       const active = audioLevel > 0.015;
@@ -1333,10 +1339,17 @@ function setRemoteTrack(call, track) {
   const audio = $("agentAudio");
   call.remoteTrack?.detach(audio);
   call.remoteTrack = track;
-  if (track) track.attach(audio);
-  else {
+  if (track) {
+    if (!call.audioContext) {
+      audio.muted = false;
+      audio.volume = 1;
+    }
+    track.attach(audio);
+  } else {
     audio.pause();
     audio.srcObject = null;
+    audio.muted = false;
+    audio.volume = 1;
   }
 }
 
@@ -1441,6 +1454,36 @@ function wireCall(call, { RoomEvent, Track }) {
   });
 }
 
+const AUDIO_CAPTURE_OPTIONS = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  voiceIsolation: false,
+};
+
+function createPlaybackAudioContext() {
+  const ua = navigator.userAgent || "";
+  const platform = navigator.userAgentData?.platform || "";
+  const isMobileOrAndroid = Boolean(navigator.userAgentData?.mobile)
+    || /Android/i.test(platform)
+    || /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const isChromium = /\b(?:Chrome|Chromium|Edg)\//.test(ua);
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!isChromium || isMobileOrAndroid || typeof AudioCtx?.prototype?.setSinkId !== "function") {
+    return null;
+  }
+  try {
+    // Evita el chisporroteo en Chrome/Edge de escritorio (Windows Realtek/DTS APOs) al sustituir
+    // el AudioContext interactive (10 ms) interno de livekit-client y WebRtcAudioRenderer por un
+    // único AudioContext con buffer playback (20 ms) compatible con Chrome-wide AEC.
+    const context = new AudioCtx({ latencyHint: "playback" });
+    void context.resume().catch(() => {});
+    return context;
+  } catch {
+    return null;
+  }
+}
+
 async function startCall(event) {
   if (state.call || state.signingOut || !state.source) return;
   const source = state.source;
@@ -1476,14 +1519,14 @@ async function startCall(event) {
       await endCall("Open this page over HTTPS or from localhost to use your microphone.", true);
       return;
     }
+    call.audioContext = createPlaybackAudioContext();
+    call.audioContext?.addEventListener("statechange", () => {
+      if (state.call === call) renderCallState(call);
+    }, { signal: call.abort.signal });
     startViz(call);
     const livekit = await loadLiveKit();
     if (state.call !== call) return;
-    const localTrack = await livekit.createLocalAudioTrack({
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    });
+    const localTrack = await livekit.createLocalAudioTrack(AUDIO_CAPTURE_OPTIONS);
     if (state.call !== call) {
       localTrack.stop();
       return;
@@ -1507,11 +1550,13 @@ async function startCall(event) {
     const room = new livekit.Room({
       adaptiveStream: true,
       dynacast: true,
-      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audioCaptureDefaults: AUDIO_CAPTURE_OPTIONS,
+      ...(call.audioContext ? { webAudioMix: { audioContext: call.audioContext } } : {}),
     });
     call.room = room;
     wireCall(call, livekit);
     await room.startAudio().catch((error) => console.warn("No se pudo iniciar el audio del navegador.", error));
+    if (state.call !== call) return;
     await room.connect(payload.url, payload.token, {
       websocketTimeout: 10_000,
       peerConnectionTimeout: 10_000,
@@ -1583,6 +1628,12 @@ async function endCall(note = "Conversation ended.", error = false) {
   }
   try { await call.room?.disconnect(); }
   catch (disconnectError) { console.warn("No se pudo confirmar el cierre remoto.", disconnectError); }
+  finally {
+    if (call.audioContext && call.audioContext.state !== "closed") {
+      try { await call.audioContext.close(); }
+      catch (audioError) { console.warn("No se pudo cerrar el contexto de audio.", audioError); }
+    }
+  }
 }
 
 $("callBtn").onclick = startCall;
@@ -1615,12 +1666,28 @@ $("enableAudio").onclick = async () => {
   const call = state.call;
   if (!call?.room) return;
   try {
+    if (call.audioContext && call.audioContext.state !== "running") {
+      let timer;
+      try {
+        await Promise.race([
+          call.audioContext.resume(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("AudioContext resume timed out.")), 1500);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (state.call !== call) return;
+    }
     await call.room.startAudio();
-    call.mediaError = "";
+    if (state.call !== call) return;
+    call.mediaError = canPlayAudio(call) ? "" : AUDIO_BLOCKED_ERROR;
   } catch {
-    call.mediaError = "Your browser blocked audio. Select Enable audio to try again.";
+    if (state.call !== call) return;
+    call.mediaError = AUDIO_BLOCKED_ERROR;
   }
-  if (state.call === call) renderCallState(call);
+  renderCallState(call);
 };
 $("callPanel").addEventListener("keydown", (event) => {
   if (!state.call) return;
